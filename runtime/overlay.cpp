@@ -1136,7 +1136,7 @@ void overlay_frame(void *cpu) {
         ImGui::SetNextWindowSize(ImVec2(420 * scale, 360 * scale), ImGuiCond_FirstUseEver);
         if (ImGui::Begin("forge", &keep)) {
             if (ImGui::CollapsingHeader("About Forge")) {
-                ImGui::Text("Version: %s", "1.5.1");
+                ImGui::Text("Version: %s", FORGE_VERSION_STRING);
                 ImGui::SeparatorText("Developers");
                 ImGui::BulletText("Fexty");
                 ImGui::BulletText("jeffi2287");
@@ -1385,6 +1385,17 @@ void overlay_draw(VkCommandBuffer cb, const OverlayTarget *t) {
     }
     std::lock_guard<std::mutex> l(g_snap_lock);
     if (g_snap.Valid && g_snap.CmdListsCount) draw_snap(cb);
+#endif
+}
+
+bool overlay_busy(void) {
+#ifndef MHGU_NULL_BACKEND
+    if (!g_enabled) return false;
+    if (g_present_count < 60) return true;  // (overlay_draw's loading indicator)
+    std::lock_guard<std::mutex> l(g_snap_lock);
+    return g_snap.Valid && g_snap.CmdListsCount && g_snap.TotalVtxCount;
+#else
+    return false;
 #endif
 }
 

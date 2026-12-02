@@ -61,7 +61,7 @@
     - SteamOS 3.7
     - Arch
     - Fedora 40
-- CPU：2014 年及以后的任意 CPU（需要支持 AVX2）
+- CPU：2009 年及以后的任意 CPU（需要支持 SSE4.2：Intel 第 1 代 Core i3/i5/i7 或更新，AMD FX 或 Ryzen 或更新）
 - GPU：2016 年及以后的任意 GPU（需要支持 Vulkan 1.2），且至少 1GB 显存
 - 内存：4GB
 - Android（实验性）：Android 10 及以上、支持 Vulkan 1.1 的 64 位 ARM 设备，以及一个手柄。参见 [Android](#android)。
@@ -229,7 +229,7 @@ Escape、Insert、F1 以及 F7 到 F12 被重编译层保留，无法绑定。
 
 - `[Display]`：`Mode`（Borderless / Fullscreen / Windowed），`Resolution`，`RenderResolution`（3D 渲染分辨率），`AspectRatio`（Auto 跟随窗口：16:10 及更宽的比例会填满窗口，更窄的则显示为带黑边的 16:10），`FOV`（1.0 = 游戏原始值），`UIAnchor`（Center 在超宽屏上把 HUD 保持在中间的 16:9 区域内，Edges 则把它铺到两侧）。窗口会以上次关闭游戏时的位置和大小（直到更改 `Resolution`）在同一台显示器上打开（全屏也是如此），并保持用 F11 / Alt+Enter 切换后的窗口或全屏状态（直到更改 `Mode`），位置保存在 `mhgurecomp.ini` 旁边的 `window.txt` 中（Wayland 除外，那里程序无法自行放置窗口）
 - `[Anti-aliasing]`：`MSAA`（Off / 2x / 4x / 8x），`FXAA`（On / Off），`FXAAMode`（Original / 3_11：用 FXAA 3.11 代替 GU 自带的 FXAA，纹理更锐利；默认 Original）
-- `[Upscaler]`：`FSR`（Off / On，默认 Off），`FSRQuality`（NativeAA / Quality / Balanced / Performance / UltraPerformance），`Sharpness`。FSR 开启时会取代 MSAA 和 FXAA。详情：`docs/FSR-PORT.md`
+- `[Upscaler]`：`FSR`（Off / On，默认 Off），`Method`（FSR3 / SGSR2，默认 FSR3），`FSRQuality`（NativeAA / Quality / Balanced / Performance / UltraPerformance），`Sharpness`。FSR 开启时会取代 MSAA 和 FXAA。详情：`docs/FSR-PORT.md`、`docs/SGSR2-PORT.md`
 - `[Graphics]`：`DrawDistance`（村庄和集会所中的人物在多远距离内仍会被绘制：1 = 游戏原始值，2 = 两倍距离，0.5 = 一半，0 = 无限制；最大 10）
 - `[HDR]`：`HDR`（Off / On，默认 Off：在 HDR 显示器上输出原生 HDR10 或 scRGB，移植自本游戏的 RenoDX HDR 模组；请先在系统的显示设置中开启 HDR），`PeakBrightness`、`GameBrightness`、`UIBrightness`（尼特），`ToneMapper`（Vanilla / None / RenoDRT），`GammaCorrection`（Off / 2.2 / BT.1886），`Exposure`、`Highlights`、`Shadows`、`Contrast`、`Saturation`、`HighlightSaturation`、`Flare`、`Bloom`、`UnclampedScene`，`HDRFormat`（仅限 ini）。请在关闭 FSR 时使用。详情：[docs/HDR.md](docs/HDR.md)
 - `[Performance]`：`FPS`（30 到 240），`VSync`（On / Off；帧率高于显示器刷新率时请关闭 VSync），`ShaderPrewarm`（On / Off：启动时在后台转换游戏的全部着色器，这样首次出现时显示为黑色的东西会更少；首次启动时这需要约 20 秒，在 Logo 画面期间进行，缓存文件夹需要约 340 MB）。exe 旁边的 `pipelines.list` 列出了常见区域所用的着色器组合；开启预编译后，它们也会在后台准备好，因此首次进入这些区域时不会再短暂出现黑色表面。该列表只在 MSAA 为 Off 时录制；其余部分仍会在首次需要时准备。录制更多组合：[docs/PIPELINE_LIST.md](docs/PIPELINE_LIST.md)。`LoadingIndicator`（On / Off：游戏启动并准备着色器期间，右下角显示的“Loading”框；仅限 ini，设置菜单中没有）
@@ -395,7 +395,7 @@ make -j4 GAME=/c/path/to/game      # compile everything into build/
 
 - `make test-lift`：在游戏的数千条指令上，用 Unicorn CPU 模拟器检验重编译器。
 - `make clean`：删除编译生成的文件（`obj\` 以及 `build\` 中的程序文件）。会保留 `build\data`。
-- `GENARCH=-march=x86-64-v2`：不使用 AVX2 编译游戏代码，用于较旧的 CPU。未经测试。
+- `GENARCH=-march=x86-64-v3`：用 AVX2 + FMA（Haswell 或更新）编译游戏代码，而不是默认的 SSE4.2（`-march=x86-64-v2`）。目前的测试中没有明显更快。
 - `FFMPEG=system`：链接系统的 FFmpeg 库，而不是自行构建（见下文）。
 - Linux：`SDL3=system`、`SHADERC=system`：链接系统的 SDL3 / shaderc，而不是自行构建（见 Linux 一节）。
 

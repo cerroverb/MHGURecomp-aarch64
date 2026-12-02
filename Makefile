@@ -26,9 +26,16 @@ ARCH     := $(firstword $(subst -, ,$(shell $(CC) -dumpmachine)))
 ifeq ($(ARCH),aarch64)
 GENARCH  ?= -march=armv8-a
 endif
-# AVX2 + FMA (Haswell or newer); Android: the ABI's baseline (arm64-v8a: ARMv8.0, x86_64: SSE4.2)
-GENARCH  ?= $(if $(ANDROID),,-march=x86-64-v3)
-GENFLAGS := -O1 -fno-strict-aliasing -ffp-contract=off -fno-math-errno -Wno-return-type -Wno-unused-label \
+# x86-64-v2: SSE4.2 + POPCNT (Nehalem / AMD FX or newer), so CPUs without AVX2 (Sandy / Ivy Bridge, FX) run the game
+# too. x86-64-v3 (AVX2 + FMA) gave the game code 0.8% fewer instructions and no measurable speed-up on a Ryzen; the
+# game's float maths is scalar and fused multiply-adds are off (-ffp-contract=off). Android: the ABI's baseline
+# (arm64-v8a: ARMv8.0, x86_64: SSE4.2)
+GENARCH  ?= $(if $(ANDROID),,-march=x86-64-v2)
+# -O2: 3 copies of quest 101 sharing one core of the 9800X3D drew 298 fps in all against 248 at -O1 (two A/B pairs,
+# scratch-nonavx series_o2.sh); phones gain too, and the arm64 objects come out ~3 % smaller.
+# Guest loads are plain C reads (cpu.h LD32...): a guest spin-wait on a flag without a barrier could be hoisted out of
+# its loop, so a new hang that -O1 doesn't show points here first
+GENFLAGS := -O2 -fno-strict-aliasing -ffp-contract=off -fno-math-errno -Wno-return-type -Wno-unused-label \
             -Wno-parentheses-equality -Wno-unused-value -fvisibility=hidden -Iruntime $(GENARCH)
 
 GEN_SRC  := $(wildcard $(GEN)/main/*.c) $(wildcard $(GEN)/sdk/*.c)
@@ -39,7 +46,7 @@ RT_SRC   := $(wildcard runtime/*.c) $(wildcard runtime/hle/*.c) $(wildcard runti
             runtime/platform/$(PLATFORM).c
 # (simd_int.c / neon.c, helpers of the recompiled code, live in the executable: the game code library imports them,
 # and runtime/interp.c uses them too)
-RT_HDRS  := $(wildcard runtime/*.h) $(wildcard runtime/hle/*.h) $(wildcard runtime/net/*.h) $(wildcard runtime/platform/*.h) $(wildcard runtime/nvn/*.h) $(wildcard runtime/nvn/*/*.h)
+RT_HDRS  := $(wildcard runtime/*.h) $(wildcard runtime/hle/*.h) $(wildcard runtime/net/*.h) $(wildcard runtime/platform/*.h) $(wildcard runtime/nvn/*.h) $(wildcard runtime/nvn/*/*.h) third_party/sgsr2/src/sgsr2_glsl.h
 
 # FFmpeg (the game's movies, runtime/hle/movie.c): by default a small static build of a pinned FFmpeg release, made
 # here from its source (downloaded once to third_party/ffmpeg/, checked against FFMPEG_SHA256) with only what the movies
@@ -248,7 +255,7 @@ IMGUI_OBJ := $(patsubst $(IMGUI)/%.cpp,$(O)/imgui/%.o,$(IMGUI_SRC))
 IMGUIFLAGS := -O2 -g -fvisibility=hidden -DCIMGUI_NO_EXPORT -I$(IMGUI) -I$(IMGUI)/imgui $(LIB_INC)
 # (vendored VulkanMemoryAllocator fallback: -I on a missing dir is ignored, so MSYS2 builds
 # with the system vulkan-memory-allocator package are unaffected)
-RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Ithird_party/vk_mem_alloc -I$(IMGUI) -Ithird_party/enet/include $(OSFLAGS) $(LIB_INC)
+RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Ithird_party/vk_mem_alloc -I$(IMGUI) -Ithird_party/enet/include -Ithird_party/sgsr2/src $(OSFLAGS) $(LIB_INC)
 # FSR 3.1 temporal upscaler (runtime/nvn/vulkan/fsr.c): third_party/fsr-vulkan = AMD FidelityFX SDK 1.1.4's FSR 3.1.4
 # upscaler (host scheduler, Vulkan backend, its GLSL) + a portable C wrapper, all MIT. No AMD binaries: the shaders are
 # compiled with shaderc from the embedded GLSL when first used (src/ffx_fsr3_shaderblobs.cpp), linked into the executable.
@@ -269,6 +276,10 @@ FFX_PASS := $(FFX)/src/backends/vk/shaders/fsr3upscaler
 $(O)/fsr/src/ffx_fsr3_glsl.c.o: FSRFLAGS += -DFFX_GPU_DIR='"$(FFX_GPU)"' -DFFX_PASS_DIR='"$(FFX_PASS)"'
 $(O)/fsr/src/ffx_fsr3_glsl.c.o: $(wildcard $(FFX_GPU)/*.h $(FFX_GPU)/*/*.h $(FFX_PASS)/*.glsl)
 RTFLAGS  += -I$(FSR)/include
+# SGSR 2 (runtime/nvn/vulkan/sgsr2.c): Qualcomm's BSD-3-Clause 2-pass fragment GLSL, embedded with .incbin and compiled
+# with shaderc at run time like the renderer's other shaders. No binaries are shipped.
+SGSR2    := third_party/sgsr2
+SGSR2_GLSL := $(SGSR2)/glsl
 .DEFAULT_GOAL := all
 # NULL_GPU=1: no renderer (runtime/nvn/backend_null.c: the game runs, nothing is drawn)
 ifeq ($(NULL_GPU),1)
@@ -276,7 +287,7 @@ RTFLAGS  += -DMHGU_NULL_BACKEND
 RT_SRC   := $(filter-out runtime/nvn/vulkan/%,$(RT_SRC))
 RT_CXX   :=
 else
-RT_CXX   := $(O)/rt/nvn/vulkan/vma.o $(FSR_OBJ)
+RT_CXX   := $(O)/rt/nvn/vulkan/vma.o $(FSR_OBJ) $(O)/sgsr2/src/sgsr2_glsl.o
 # DUAL_SCREEN=1: the bottom screen ([Dual Screen] SecondDisplay) also on a panel the compositor leases (drm-lease-v1, a
 # dual-screen handheld's second panel in gamescope): runtime/nvn/vulkan/second_display_drmlease.c and
 # third_party/azahar-drm-lease (GPLv2 or later: the program built with it is under the GPL). Without a leasable panel
@@ -312,6 +323,13 @@ test-settings: $(LIB_STAMPS)
 	@mkdir -p $(O)/settings-test
 	$(CC) $(RTFLAGS) tests/test_settings.c runtime/config.c runtime/config_store.c $(SDL_LIBS) -lm -o $(O)/settings-test/test-settings$(if $(filter windows,$(PLATFORM)),.exe)
 	$(O)/settings-test/test-settings$(if $(filter windows,$(PLATFORM)),.exe) $(O)/settings-test/settings.ini
+
+# Host-only test of the SGSR 2 uniform layout and motion conversion (no game dump or Vulkan headers).
+.PHONY: test-sgsr2
+test-sgsr2:
+	@mkdir -p $(O)/settings-test
+	$(CC) -std=c11 -O2 -Iruntime tests/test_sgsr2.c -lm -o $(O)/settings-test/test-sgsr2$(if $(filter windows,$(PLATFORM)),.exe)
+	$(O)/settings-test/test-sgsr2$(if $(filter windows,$(PLATFORM)),.exe)
 
 # Host-only test of game-action rebinding (runtime/actions.c): ini, sampling, and the golden property of the defaults.
 .PHONY: test-actions
@@ -362,9 +380,14 @@ test-cheats: $(LIB_STAMPS)
 	$(CC) $(RTFLAGS) tests/test_cheats.c runtime/cheats.c -lpthread -o $(O)/settings-test/test-cheats$(if $(filter windows,$(PLATFORM)),.exe)
 	cd $(O)/settings-test && ./test-cheats$(if $(filter windows,$(PLATFORM)),.exe)
 
-$(O)/gen/%.o: $(GEN)/%.c runtime/cpu.h runtime/vfp.h runtime/neon_rt.h
+$(O)/gen/%.o: $(GEN)/%.c runtime/cpu.h runtime/vfp.h runtime/neon_rt.h $(O)/genflags.id
 	@mkdir -p $(dir $@)
 	@$(CC) $(GENFLAGS) -c $< -o $@
+
+# GENFLAGS as a file, rewritten only when they change (another GENARCH): the game code then compiles again, or objects
+# built for AVX2 would sit in a library whose CPU check (gamelib_entry.c, rebuilt) says SSE4.2 is enough
+$(O)/genflags.id: FORCE
+	@mkdir -p $(O); [ "$$(cat $@ 2>/dev/null)" = '$(GENFLAGS)' ] || echo '$(GENFLAGS)' > $@
 
 
 # the id as a file, rewritten only when it changes: both sides of the library interface rebuild together
@@ -414,6 +437,11 @@ $(O)/imgui/%.o: $(IMGUI)/%.cpp
 $(O)/rt/nvn/vulkan/vma.o: runtime/nvn/vulkan/vma.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) -O2 -w -Ithird_party/vk_mem_alloc -c $< -o $@
+
+# The SGSR 2 GLSL is data: .incbin paths are relative to where make runs, as with FSR's shaders above.
+$(O)/sgsr2/src/sgsr2_glsl.o: $(SGSR2)/src/sgsr2_glsl.c $(wildcard $(SGSR2_GLSL)/*.fs) third_party/sgsr2/src/sgsr2_glsl.h
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -DSGSR2_GLSL_DIR='"$(SGSR2_GLSL)"' -c $< -o $@
 
 $(O)/fsr/%.c.o: $(FSR)/%.c
 	@mkdir -p $(dir $@)

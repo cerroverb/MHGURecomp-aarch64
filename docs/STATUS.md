@@ -583,6 +583,55 @@ alone are more than 848 MB): a 3D resolution above 1920x1080 + 640 MB / 64 is lo
 demo at 4320x2430 crashed at 30 and 120 fps and played at 1280x720 at 30 and 120 fps; with the fix it plays at
 4320x2430. Not tested: multiplayer at a large render size (four hunters, more of the heap in use), FSR with a large output.
 
+## Damaged shader cache: the sky white for one player (2026-11-28)
+
+Report (0.20.5, RTX 4050 laptop, only this player): looking up at the sky turns the screen almost white behind the HUD
+(standing, the picture is fine). Their log has two "vs: GLSL compile failed" whose sources are two programs spliced
+together (a vertex shader cut off mid-line, then "#version 460" of another; one "vs" holds fragment code). Those come
+from cache/programs.src, which every run appends to: nothing stopped two games started from one folder (a double
+launch) from appending at once, each at its own idea of the file's end, so records point at text the other game wrote
+over. Only the splice points fail to compile; a record whose whole range was overwritten builds another program's
+shader without an error, which is how a sky / bloom pass can draw the wrong thing. Not confirmed on the player's
+computer yet: deleting the game folder's cache\ (rebuilt on the next start) should cure it there.
+Fix (exec.c): cache/lock is held for the whole run (platform.h plat_lock_file: Windows no-share open, POSIX flock); a
+second game from the same folder reads the caches but adds nothing to them ("read only" in its log). Each programs.bin
+record now has a hash of its sources (CACHE_FORMAT 2: every cache is made again once); load_program checks it and
+translates a damaged program again from the game's code (when code_hash still matches there), and the newer record
+wins over the old one at the next start ("[shader] program cache: program ... damaged: translated again", 10 lines at
+most). Tested: 60 spliced chunks in a fresh cache -> 10+ damaged programs logged in quest 101, no GLSL failure, none
+again the run after; two games on one home: the second read only, programs.bin unchanged by it; linux.c syntax-checked.
+
+## A scene texture over the whole screen until the next area (2026-11-28)
+
+Reports (issue #446, 0.18.3 Linux; the user twice, at quest start; also Windows): after a quest start, or on the way
+back to the Hunters' Pub, a texture of the scene lies half-transparent over the picture (HUD intact) until the next
+area load. Hours of play, never in short test runs. The same bug is known on the Switch in MHXX, on the same engine (JP MH
+wiki "ゲーム用語/バグ": at quest start, a sheet of eye textures over the screen, or the screen white).
+How the game hands out texture slots: the slot object (device +0x188 +0x34100) has +4 the first slot, +0xc a bitmap of
+256 words (set = taken), +0x50c the word the last search ended in; 0xa6c41c (from 0xd08ba8 / 0xd08c44, texture setup)
+searches from the word after that one, takes the lowest free bit and registers the texture there (its NVNtexturePool at
++0x540); 0xa6c3ac frees a slot (clears its bit); 0xa6c4fc / 0xa6c3e4 the same for samplers (+0x40c, +0x510). No lock in
+any of them, and two threads use them (the main thread 0x101 and the loading thread 0x10f). The slots are handed out
+round-robin, a word further each time, so a freed slot comes back ~256 textures later.
+What it takes: one lost bit under a texture that lives for the whole session (the post chain's render targets). The
+next sweep of the cursor gives that slot to a new texture (a quest load makes hundreds), whose descriptor replaces the
+target's, and the post effect that drew the target blends the new texture over the screen. Shown with
+MHGU_TEXSLOT_DROP=<slot>@<n> (the bit cleared on purpose at the n-th texture made; scratch-ghost qloop.sh, quickhunt
+101): slot 896 (the 640x400 target a blended full-screen copy draws over the picture, fs 7af72800) went to a 256x256
+target at the quest load: the screen white behind the HUD, as in MHXX's white cases; slot 1152 (320x200 bloom) went to
+a 320x180 target (not visible). Before this change the game never registered a slot whose texture still lived (0 in
+~9000 registrations: boot, towns, Hub, quests) and always freed a slot after its texture was finalized (0 of 400).
+Fix (runtime/hle/texslots.c): the four functions run under one host mutex (two threads meeting there are logged:
+"[texslots] two threads ... at once"), and before each texture search the slot it is about to take is checked: if a
+living texture is still registered there (textures.c empties a finalized texture's slots), the bit is set back and the
+search goes on ("[texslots] slot N shows free but ... kept it"). That covers a lost bit from any cause (two threads, a
+slot freed twice). MHGU_TEXSLOT_LOCK=0 / MHGU_TEXSLOT_KEEP=0 turn them off. Logs for a report: "[texreg] slot N given
+to a ... texture while its ... texture is still in use" (objects.c, always) and "[ghost] full-screen draw ... was ... rt,
+now ..." (exec.c ghost_check: a full-viewport draw that read a render target now reads something else, 24 lines at
+most). MHGU_TEXREG_TRACE=2 logs every registration; MHGU_DUMP_DRAWS now lists each draw's textures. Not known: which
+cause loses the bit in real play (no "two threads at once" line in short runs); the fix is untested over hours of play.
+Emulators and the Switch keep the bug (it is the game's).
+
 ## Save data safety (2026-10-22)
 
 Reported: saves in a folder symlinked to a NAS (Linux, Proton) were lost. The game saves by DeleteFile(system),
@@ -798,6 +847,29 @@ two per-update pushes (0x4ae390, 0x4be178, 0x4c89dc are one-off placements). Fou
 (the town hunter, r0 of 0x48d1f0) with the player's vtable entries (0x1948534) as the function list. Not checked: the
 0x138f twin in game, eggs carried in a hunt.
 
+Ballista aim (2026-11-29): fixed. Reported (controller): in quests with a ballista (Nakarkos) left / right aim is fine,
+up / down far too fast at high frame rates; and does the mouse aim it? On a ballista (common action 0001:145 /
+0001:146, function 0x4d9720 via the dispatcher 0x4cc98c; a weapon-class copy at 0x140fa1c) the aim reader 0x4a07a8 runs
+with mode 2 and calls 0x4a1738: the yaw arrives scaled by the step (`* step * 0.5`), but mode 2 adds the pitch step s0
+to the aim (player +0x14b8, -100..100) once per update (0x4a1894), truncates it to a whole number and makes +0x2714
+from it (45 degrees up at 100, 35 down at -100). Fix (runtime/hle/ballista.c, gen.py PATCHES 0x4a1894): s0 x the
+player's step +0x1c / 2, the fraction carried per player (2.3 x 0.125 an update at half tilt would otherwise truncate to
+nothing). The mouse already reached the ballista through mousecam.c's aim-turn hook (mode 2), but with the bowguns'
+scale and fractional aims, which the game's truncation dragged back toward 0 (the aim drifted to 0 by itself and the
+mouse couldn't raise it past 0); mode 2 now gets whole aim units at the ballista's own scale (ballista_pitch). Measured
+(MHGU_BALLISTA_LOG=2, the stick by the control file's new `vpad <n> a<axis> <value>`): the stick's step is 4.2 an update
+at full tilt, 2.315 at half, at 30 and 240 fps alike; the aim moved 126 a second at full tilt at 30 fps and with the
+fix at 240 (1008 a second before: 0 to the limit in 0.1 s), half tilt 71.8 vs 68.6 in 0.98 s. Mouse: 250 counts (20
+degrees) up = +44 aim units (0.45 degree each), down the same back, below 0 at 0.35 degree a unit; no drift while still.
+Yaw: the stick turns it 69 degrees a second with no limit, the mouse 2250 counts = 180 degrees, 4500 = a full turn.
+Rig (C:\MHGURecompile\scratch-ballista, route.sh <tag>, FPS=, MHGU_DUMMY=3000 so Nakarkos stays put): quest 1026 Grave
+Peril; poking the hunter's position outside the camp takes it to the arena (area 1), poked again next to ballista 2
+(2047, 400, 5985; the gimmick manager *0x1a977a0 lists ballistas at +0x318, position +0x40, id +0x15a4), then the
+use-point byte player +0x32b0 = 2 and `plact 0001 145` mount it. (Pressing A there showed a crossed-out ballista prompt
+and only crouched, with or without Ballista Ammo, item 0x6ba, in the pouch: not found out why, likely something the
+quest unlocks.) Not tested: by hand with a real controller and mouse, the aim invert settings, firing, other gimmicks
+(cannons use mode 1, whose pitch was already step-scaled), the weapon-class copy 0x140fa1c.
+
 Monster turns and the frame rate (2026-11-21): Duramboros fixed, Deviljho not reproduced. Reported: one of Duramboros'
 spinning attacks far too fast at high frame rates; a Deviljho bite (calm, not enraged; not confirmed by the reporter).
 Rig (scratchpad, C:\MHGURecompile\scratch-emspeed): quest 627 (Duramboros alone) / 1007 (Deviljho alone),
@@ -872,13 +944,44 @@ MHGU_LOG_ATKSTEP=1/2 logs. The hunter's own attacks (same update, +0x31 = 7: by 
 alone: every one measured (Great Sword testsave/save_0, Charge Blade testsave/ninja/save_guild, rig C:\MHGURecompile\
 scratch-melee, run.sh with SAVES / SEQ) has delay and window in whole 2-frame steps (4-60, 8-22) at speed 1, so the last
 test is at the window's end at 30 and 60 fps alike (MHGU_PLCOLL=2 at 30 / 60: last tests at -0.02 / -0.01); hitstop
-(speed 0.1 for ~10 frames) can put a window up to ~0.4 frames off that grid at 30 fps, after the swing has hit. Not
-covered: the start of a window (high rates open it up to a step before the Switch's first test: more tests, not fewer).
+(speed 0.1 for ~10 frames) can put a window up to ~0.4 frames off that grid at 30 fps, after the swing has hit. The start
+of a window (high rates opened it up to a step before the Switch's first test) is covered since 2026-11-28 (below).
 Debug aids (dummy.c / emtrace.c): MHGU_COLLTRACE=1/2 (MHGU_COLLTRACE_PL=1: our hunter's attacks against hunters' targets
 instead), MHGU_PLCOLL=1/2 (our hunter's attacks against monsters, 0x36c0c0, hits via 0x370968; =2 drops the hits),
 MHGU_HB_BLACK=1 / MHGU_HB_RAGE=1 (before each emact), MHGU_SUMMON_NOPIN=1,
 MHGU_SUMMON_WALK=<units/s>; Hellblade's group 7 actions 200-252 (seen: 200, 227, 228, 234, 240, 245-248, 252).
 Explosions: the spawned blast objects (vtable 0x19f3104, window 9990) live ~300 ms at 30 fps and ~325 at 240, untouched.
+
+Critical Juncture against Hellblade Glavenus (2026-11-28, runtime/hle/atkstep.c, same reporter, issue #23): "at 30 fps
+Critical Juncture hits the head easily, at 60 it is very inconsistent", in damage and in whether the monster flinches.
+Two GIFs: Hellblade's sharpen-and-spin (7:251: hops back, turns to the hunter, sharpens ~2 s, a spinning lunge at
+~3.7 s; the game follows it with 7:233) countered at 30 fps slashes the head and Glavenus stops, at 60 the slash catches
+the body or tail as it spins past and it carries on. The counter: the stance is player action 0010:060 (the Long Sword
+Art in slot 1 of scratch-glav's save), a monster hit in it starts 0010:061, whose slash (an attack with no delay, window
+15, +0x38 000100b4) is made in the hunter's update after the hit and tests in that same update, after one countdown: 2
+frames after the hit at 30 fps (open 13), 1 at 60 (open 14). The monster hits the hunter with 7:251's lunge (attack
++0x38 00030064, delay 237 at speed 1.05) at the same moment at both rates (2.1 is twice 1.05), so the slash came a
+frame sooner at 60, with Glavenus ~54 units less far along its lunge: the same start and heading gave x 509 at 30 fps
+and 455 at 60, and the part in front of the blade changed (counters on part 1: 5 of 12 at 30 fps, 0 of 10 at 60, one
+Glavenus with the rate switched live). Fix: atkstep.c now also moves a window's start, for hunter weapon attacks
+(+0x6d 1, +0x10 0: not shells, kinsects, phials) and monster attacks: when a window starts its delay goes to where
+the 30 fps game first tests (the first whole number of 2-frame steps x speed at or past the delay, at least one;
+half an update short of it, so float error can't make it an update late), the window shortened by as much so its
+end stays (monster windows still stretched at the end as before). Checked (scratch-glav, 30 / 60 / 120 fps live in
+one run): the slash's first test at open 13 at all three (the hunter's counter motion at frame 2.000 in each), the
+monster at the same place at the hit for the same start (300_45: 513, 2836 at all three). Which part a slash over two
+parts takes varies on its own (same rate, same place: part 6 one time, part 2 the next), so per-part counts stay
+noisy. Glavenus' long spin window (delay 227 at 1.05) now opens on the Switch's update too (it opened one 60 fps
+update sooner); 237 already did. What stays different: a monster attack is tested every update, so at high rates it
+can connect between two of the 30 fps game's tests (seen: the counter set off by the earlier spin window at 60 / 120
+fps where at 30 the later one did). Things ruled out on the way: Glavenus' position and pose (its attack shapes in its
+own frame and its position are the same at the same moment at 30 and 60 fps; its motion layer's frame counter, +0x4fc,
+runs one update ahead after a blend-in, +0x500 / the pose don't), and the "shorter hop at 60 fps" first seen, which was
+the quest's random size (compare 30 and 60 only within one run, with "fps"). Rig: scratch-glav seq_cjf.sh (STARTS,
+REPS, F2 "60 120", KD = when the Art is asked for), cjtrig.py (per attempt: the open value at the trigger, the part,
+the monster's reaction and place), cjev.py, cjshape.py; debug aids MHGU_ART_FULL=1, control "art <n>", MHGU_CJTRACE=1,
+MHGU_MOTRACE=1 (emtrace.c, need MHGU_EMTRACE), MHGU_PLCOLL's hit lines now with the parts' damage (+0x488) and the
+hunter's motion frame.
 
 Start in an area (2026-11-18, debug, runtime/hle/quickhunt.c): MHGU_START_AREA=<n> starts every hunt in area n of its map, by replacing the area the random start picked (town +0xc9, copied to sGameControl +0x49 by the town's move 0x8bdfd0 when departing) for low rank's camp too. With MHGU_QUICKHUNT=<quest>, straight from start-up into that area, e.g. MHGU_QUICKHUNT=204 MHGU_START_AREA=8 (Harvest Tour: Arctic Ridge). Checked on that: the game's pick was area 0, the hunter arrived on the snowfield of area 8 ("hunter in area 8" in the camera trace). An area number the map doesn't have is not checked. Not a teleport: it only acts when departing.
 
@@ -945,6 +1048,10 @@ Lag compensation for bows and bowguns (2026-11-09, two instances on one PC, 30 f
 Lag compensation in crossplay, with the emulators' Forge plugin (2026-11-10, branch feat/lagcomp-plugin-interop): hitsync.c ported to a Forge plugin for emulator players (lagcomp.nro, "Lag Compensation", kept outside this repo in C:\MHGURecompile\lagcomp-forge with its notes). The plugin can't use F_AUX, so it sends the same messages (magic 0xE7, Hello / Report / Shot, same layout) as UDP broadcasts on port 47318 of the local play network, through the game's own nn::socket; Ryujinx's LDN proxy carries any port. Now the port does the same in crossplay (ldn_crossplay(): a Ryujinx LDN lobby or a room): hitsync sends there with ldn_send (UDP broadcast, port HITSYNC_UDP_PORT) instead of ldn_send_aux, and vsock_deliver hands datagrams to that port to hitsync_aux_received; outside crossplay it stays F_AUX, so older builds keep working with this one. LagCompensation is no longer off in crossplay. A Hello or report carrying our own slot is dropped (a broadcast can come back). forge.c doesn't start a plugin named "Lag Compensation" (logged): the port has it built in, and with both on every hit would be reported twice. Checked: recomp-only hub, two instances, testsave/lagcomp_test/full.sh: 10 reports sent, 10 applied, 10 copy hits ignored, as before. Crossplay, one PC, this build with RyuServe = On as the LDN server and a Ryujinx 1.2.82 copy (C:\Ryujinx\lc1, Forge 1.5.1 + the plugin's test build that holds the monster like MHGU_DUMMY_SLOT=1), Great Sword, 1 HP per hit: the port's log "slot N reports its hits (crossplay, UDP)" and the plugin's Hello both ways. Port host owns the monster, Ryujinx swings: 6 reports sent by the plugin, 6 applied by the port, 6 copy hits ignored, HP -10 for 10 damage calls. Ryujinx posts the quest and owns it, the port's hunter swings: 9 sent by the port over UDP, 9 applied by the plugin, 9 copy hits ignored, each report consumed as one hunter damage call (3 more kind-1 calls of 10-13 damage on another part came with no swing, on both games: not weapon hits, left as they were). The plugin with the port's built-in one on the same machine: "plugin lagcomp.nro (Lag Compensation) not started". Not tested: suyu-style rooms, 3-4 players, two PCs.
 
 Lag compensation: hits from another quest in the same hub (2026-11-19). Reported against 0.17.7 as monsters "spamming one attack" in single player, and gone with LagCompensation off. The messages go to everyone in the hub (F_AUX, relayed by the host), not only to those in the quest, and a hunter keeps its hub slot in any quest. A report was matched only by monster network id, which is 0 for the first large monster of any quest, and by slot. So an owner alone in its own quest applied the reports of a hunter in another quest (one who doesn't run that quest's monster) to its own monster: damage, part damage on that monster's part numbers, KO and statuses, and the flinch with the other map's hit direction and position. Aggro for that slot stayed 0 (the game seems to drop aggro for a hunter not in the quest). Measured with three instances in one hub (testsave/lagcomp_test/three.sh, leak3.sh): host and joiner share the host's quest with the dummy held for the joiner, who swings; join2 posts its own quest and departs alone. Before: the joiner sent 70 reports, the host applied 70, and join2 applied 37 to its own monster, its HP falling. In a quest, sPlayer's slots (+0x1c) hold only that quest's hunters (join2: only slot 2; host and joiner: 0 and 1), so the owner now applies a report only from a slot that has a hunter in its quest (in_quest in hitsync.c), and drops the others (logged with MHGU_LOG_HITSYNC=1). Each game's own Hellos needed no change: an owner ignores only its copies of hunters in its quest, and a hunter's slot is unique in the hub. The emulators' Forge plugin (lagcomp-forge, outside this repo) has the same receive code and needs the same check. An A/B with the monster action trace (Hub 3 star Glavenus, free monster, HP topped up, 100 ms added each way, the joiner swinging, 20 min per arm, about 450 actions each) found no attack repeating with the setting on or off in a shared quest.
+
+Lag compensation: whose reports to use (2026-11-30). Reports are the hunter's own game's word, so with them a +attack cheat code counts on the owner (it didn't in the original game, where the owner works out damage from its copy and its own data), and so does a mod's weapon the owner doesn't have. The owner now stops using one hunter's reports for the rest of the quest, and counts that hunter's copy's hits as the original game does, when (hitsync.c trust_*; the log says which, always): the hunter's weapon class has no hunter here (equipcheck_class now remembers the class it stood a Great Sword in for at quest load, as equipcheck_swap did in the Hub), or its weapon isn't in this game's data (0x33c208 lookup; id 0 = the game swapped it for an empty one), or its style has no player/quest/w<class>_m<style>.arc here; or two weapon actions within a minute that this game has nothing for; or after 20 reports paired with the copy's hit on the same monster within 1.5 s, the reports add up to more than 1.3 times the copy's (unpaired hits, lag, don't count either way). Actions: netPlAction's apply (0x3ff308, outer hook) sets the copy's action through "do"; group 0x10 runs the weapon's switch on +0x250a (0x4b8178: below 800 vtable +0x324, else +0x7cc), whose default case ends the action (0x482f7c -> vtable +0x2f4). An action counts only if it is past the switch's last case or on a default case, this game's own hunter hasn't run it, and the copy then left it at once with no new action arriving: nothing is a fixed list, so a mod here that adds cases, runs the action some other way (the copy keeps it going 300 ms+) or hooks the switch (not judged then; a mod's class switch in its subsdk isn't read either) makes it known. The original switches (14 classes): from 0 to 18 default cases each, e.g. the Long Sword 0-153 with 35, 36 empty, the Charge Blade 0-169 with 12 empty. Tested with two instances (scratch-trust: full.sh / moves.sh, from testsave/lagcomp_test; MHGU_LOG_TRUST=1 logs each copy action's verdict and the switches read, MHGU_HITSYNC_FAKE_X=<n> makes a game's reports n times the damage): plain hunt, 10 reports paired 10 against 10, every action known, nothing cut; joiner forced into 0010:300 twice (plact): cut on the second, its later reports not applied, the copy's hits counted; FAKE_X=2: cut at 20 pairs (40 against 20); Magnet Spike beta75 joiner, unmodded host: cut on class 5, 0 of 8 reports applied; Magnet Spike on both games: 8 of 8 applied, 8 against 8. Real mods (scratch-trust/modmoves.sh: the joiner plays MOVES; testsave/save_0's hunter is a Long Sword): Wilds Long Sword v0.353 (Forge plugin + w07.arc) sends weapon actions 240 and 241 (the switch ends at 153): an unmodded host ended both and cut it off; with Wilds on the host too, its Long Sword vtable entry points into the plugin (not judged), 10 of 10 reports applied. Frontier Style's Extreme Long Sword (mhgu-sdk.nro + long_sword_extreme.nro; on through its save mhgu-sdk-<slot>.json, `"weapons"` = a style id per weapon class, 12 at index 7) sends 0010:32800, 32846, 32853, 32854: an unmodded host ended them and cut it off (the copy stands still there); with Frontier on the host too, the switch is still the original one (no case) but the copy kept each running, so nothing counted and 3 of 3 reports applied. Not tested: a style the host lacks (the lookup's found path ran on every action), OKTONFAS (class 6 turned into a Tonfa), 3-4 players, real lag (the pairing window and the 1.3 margin need a real session's MHGU_LOG_HITSYNC=1 pairs), the emulators' Forge plugin (no such checks there).
+
+Save mounts: RenameFile of a file created since the last commit (2026-11-30, services/fs.c journal_rename). A new file's content lives in <path>.mhgu-tmp until the commit, so RenameFile's plain rename() found no file: Frontier Style's mhgu-sdk.nro writes mhgu-sdk-<slot>.tmp, renames it to .json and commits, and logged `rename "savedata:/mhgu-sdk-0.tmp" rc=0x00000202` (its style choice never reached the .json, so it was lost at the next start). Now RenameFile on a save mount moves the source's content (the uncommitted one, else a copy of the file) to the destination's pending content and drops the source, both at the commit; FS_PATH_NOT_FOUND / FS_PATH_EXISTS as nn::fs. Directory renames and other mounts as before. Not yet seen working with the plugin: a save in which its data changed (only an unchanged save ran since).
 
 Part breaks while a monster is down (2026-11-16, runtime/net/partsync.c; fixed 2026-11-17 after a report that it did nothing): the 0.17.6 version never applied anything on a client, for two reasons. 0x297ddc is only reached for a monster the game runs (the monster update branches off before 0x2a5900 -> 0x297ddc on a client), so packs waited there forever; and the vtable check used the heap range, but vtables are in main (0x019f1d44), so slot 0x428 would not have been called anyway. Now the client applies packs from an outer hook on the collision update 0x36b15c (every game, every update; dummy.c's hook sits behind it), finding the monster by id in sEnemy +0x1c. Tested (two instances, testsave/lagcomp_test rig, Glavenus held by MHGU_DUMMY, so one long action like a down; MHGU_LOG_PARTSYNC=1; the host's part 0 break count poked 0 -> 1): host "sent", client "received" then "applied, breaks now 1" within 3 s, and the client's party list showed the break icons at once. Before the fix the same run logged "received" and nothing more. Not tested: a real break by hits during a KO / trap / topple, the broken mesh itself (the head was off camera), a sever, 3-4 players. Original notes: Reported: in multiplayer a part broken while the monster is downed or staggered breaks at once on the host and only once the monster stands up on the clients. The original game does this: a client learns the parts only from netEmAction (dmPack[8] = break count << 12 | flinch HP & 0xfff, spPack[2] the same for the severs of the first two parts whose dtbase entry (monster +0x75ec, +0x68, 10 bytes each) has sever HP at +6), which the game running the monster sends from its set-action function 0x276154 (0x2765f8, through the type switch 0x2cafe8: type 1 = slot 0x42c 0x2cb330, packing at 0x2cb8a8) when an action starts. A break of a standing monster comes with a flinch (a new action); a down is one long action. The client's receive 0x2cc154 hands the packs to vtable slot 0x428 (0x2cb22c: the game's break 0x299d64 / 0x299f98 until each count, 0x29d428, is the received one; it stores the HPs) and then sets the action again (0x276154), so resending netEmAction would restart the knockdown. Fix: an outer hook on 0x297ddc (every game calls it for every large monster each update; hitsync.c's hook sits behind it): after it, the game that runs the monster (+0x7420) compares the 8 break counts (status block +0x3bc, 12-byte records) with the last update's and, when one went up, sends the packs as netEmAction would (F_AUX, magic 0xE8); before it, a game that doesn't run the monster takes a waiting pack with more breaks than it shows and calls slot 0x428 with it (dropped if +0x7424 names another slot as the owner). The next netEmAction then finds the counts there and breaks nothing twice. Older builds drop the message; off in crossplay (F_AUX). MHGU_NO_PARTSYNC=1: the original; MHGU_LOG_PARTSYNC=1 logs sends and applies. To test: two instances, a hunt, break a part while the monster is down (KO, trip, trap, mount topple) and watch the client; also a part break reward, a tail cut while down (the severs travel as in netEmAction, the cut itself is not part of this), the monster dying while down.
 

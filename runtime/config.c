@@ -34,6 +34,23 @@
 #define BOLD_TEXT_DEFAULT 0
 #define BOLD_TEXT_DEFAULT_INI "Off"
 #endif
+// [HDR] UnclampedScene: off by default on Android (every scene target in 16-bit float doubles the frame's colour
+// bandwidth, which phones' GPUs can least afford: HDR was reported very laggy there)
+#ifdef __ANDROID__
+#define HDR_SCENE_DEFAULT 0
+#define HDR_SCENE_DEFAULT_INI "Off"
+#else
+#define HDR_SCENE_DEFAULT 1
+#define HDR_SCENE_DEFAULT_INI "On"
+#endif
+// [Anti-aliasing] FXAA: off by default on Android
+#ifdef __ANDROID__
+#define FXAA_DEFAULT 0
+#define FXAA_DEFAULT_INI "Off"
+#else
+#define FXAA_DEFAULT 1
+#define FXAA_DEFAULT_INI "On"
+#endif
 #define CONFIG_DEFAULT_VALUES                                                                       \
     /* [Display] */                                                                                 \
     .display_mode = DISPLAY_BORDERLESS,                                                             \
@@ -46,7 +63,7 @@
     .ui_anchor = UI_CENTER,                                                                         \
     /* [Anti-aliasing] */                                                                           \
     .msaa = 1,                                                                                      \
-    .fxaa = 1,                                                                                      \
+    .fxaa = FXAA_DEFAULT,                                                                           \
     .fxaa_mode = FXAA_ORIGINAL,                                                                     \
     /* [Upscaler] */                                                                                \
     .fsr = 0,                                                                                       \
@@ -55,6 +72,7 @@
     .fsr_objmotion = 1,                                                                             \
     .fsr_reactive = 0.9f,                                                                           \
     .fsr_animsurf = 1,                                                                              \
+    .upscaler_method = UPSCALER_FSR3,                                                               \
     /* [Graphics] */                                                                                \
     .draw_distance = 1.0f,                                                                          \
     .aniso = 1,                                                                                     \
@@ -76,7 +94,7 @@
     .hdr_highlight_saturation = 82.0f,                                                          \
     .hdr_flare = 0.0f,                                                                          \
     .hdr_bloom = 100.0f,                                                                        \
-    .hdr_scene = 1,                                                                             \
+    .hdr_scene = HDR_SCENE_DEFAULT,                                                             \
     .hdr_format = HDR_FORMAT_AUTO,                                                              \
     .hdr_analysis = 0,                                                                          \
     /* [Performance] */                                                                             \
@@ -87,6 +105,7 @@
     .vsync = 1,                                                                                     \
     .shader_prewarm = 1,                                                                            \
     .loading_indicator = 1,                                                                         \
+    .jit = 1,                                                                                       \
     /* [Controls] */                                                                                \
     .face_buttons = FACE_POSITION,                                                                  \
     .menu_confirm = MENU_CONFIRM_ORIGINAL,                                                          \
@@ -104,6 +123,7 @@
     .mouse_smoothing = 0.0f,                                                                        \
     .mouse_capture = MOUSE_CAPTURE_CLICK,                                                           \
     .menu_mouse = 1,                                                                                \
+    .mouse_input = 1,                                                                               \
     /* [Keybinds] */                                                                                \
     .binds = DEFAULT_BINDS,                                                                         \
     /* [Multiplayer] */                                                                             \
@@ -199,9 +219,9 @@ static const char DEFAULT_INI[] =
     "; Default: Off\n"
     "MSAA = Off\n"
     "\n"
-    "; GU's default FXAA\n"
-    "; Default: On\n"
-    "FXAA = On\n"
+    "; GU's default FXAA. It costs GPU time: off by default on Android\n"
+    "; Default: On (Off on Android)\n"
+    "FXAA = " FXAA_DEFAULT_INI "\n"
     "\n"
     "; Which FXAA method to use.\n"
     "; Original, 3_11\n"
@@ -209,9 +229,14 @@ static const char DEFAULT_INI[] =
     "FXAAMode = Original\n"
     "\n"
     "[Upscaler]\n"
-    "; FSR temporal upscaling\n"
+    "; Temporal upscaling\n"
     "; Default: Off\n"
     "FSR = Off\n"
+    "\n"
+    "; Temporal upscaler to use when FSR is On.\n"
+    "; FSR3 (AMD FSR 3.1), SGSR2 (Qualcomm Snapdragon GSR 2, the mobile 2-pass variant)\n"
+    "; Default: FSR3\n"
+    "Method = FSR3\n"
     "\n"
     "; FSR quality\n"
     "; NativeAA, Quality, Balanced, Performance, UltraPerformance\n"
@@ -319,10 +344,10 @@ static const char DEFAULT_INI[] =
     "Bloom = 100\n"
     "\n"
     "; Everything the game renders (the 3D scene, depth of field, bloom) is 16-bit float, not only the post-processing,\n"
-    "; so the sun, fire and sparks keep their brightness and glow. Turn it off if anything looks wrong with HDR. Not in\n"
-    "; the settings menu\n"
-    "; Default: On\n"
-    "UnclampedScene = On\n"
+    "; so the sun, fire and sparks keep their brightness and glow. Turn it off if anything looks wrong with HDR. It costs\n"
+    "; GPU time: off by default on Android. Not in the settings menu\n"
+    "; Default: On (Off on Android)\n"
+    "UnclampedScene = " HDR_SCENE_DEFAULT_INI "\n"
     "\n"
     "; The HDR signal: Auto (HDR10 where the display offers it, else scRGB), HDR10 (10-bit PQ) or scRGB (16-bit linear).\n"
     "; Not in the settings menu\n"
@@ -367,6 +392,11 @@ static const char DEFAULT_INI[] =
     "; settings menu: turn it off here if it stays on screen or gets in the way.\n"
     "; Default: On\n"
     "LoadingIndicator = On\n"
+    "\n"
+    "; Runs Forge plugins and code changed by cheats as native code instead of interpreting it, which is much faster.\n"
+    "; Turn it off if the game crashes with plugins or cheats. Takes effect after a restart.\n"
+    "; Default: On\n"
+    "JIT = On\n"
     "\n"
     "[Controls]\n"
     "; Controller face button layout. Set to \"Label\" to reverse A/B and X/Y on XBox controllers to match the button prompts (not recommended)\n"
@@ -443,6 +473,11 @@ static const char DEFAULT_INI[] =
     "; camera, no pointer shows up by itself, and the mouse buttons do what the Keybinds give them everywhere\n"
     "; Default: On\n"
     "MenuMouse = On\n"
+    "\n"
+    "; Off: the game takes nothing from the mouse - no camera, no clicks, no menu pointer - and a touch screen's taps\n"
+    "; (a Steam Deck's) can't press anything either. The keyboard still works. For playing on a controller only\n"
+    "; Default: On\n"
+    "MouseInput = On\n"
     "\n"
     "[Keybinds]\n"
     "; The keys or mouse buttons for each Switch button, for moving (the left stick) and for turning the item bar\n"
@@ -834,6 +869,7 @@ static bool parse_aspect(const char *v, float *out) {
 #define ERR_MISC "Invalid frame cap, anti-aliasing, controller, HUD or volume setting."
 #define ERR_TOGGLE "Invalid On/Off value."
 #define ERR_FSR "Invalid FSR quality, sharpness or reactive mask."
+#define ERR_UPSCALER "Invalid upscaler method."
 #define ERR_NET "Invalid port or Join address list (no newlines, ';' or '#')."
 #define ERR_SERVER "Invalid hub server or matchmaking key (no newlines, ';' or '#')."
 #define ERR_CROSSPLAY "Invalid emulator crossplay address, name or password (no newlines, ';' or '#')."
@@ -872,6 +908,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Anti-aliasing", "FXAA", fxaa, false),
     {"Anti-aliasing", "FXAAMode", SET_CHOICE, F(fxaa_mode), 0, 0, 0, "Original,3_11", NULL, false, ERR_MISC},
     ON_OFF("Upscaler", "FSR", fsr, true),
+    {"Upscaler", "Method", SET_CHOICE, F(upscaler_method), 0, 0, 0, "FSR3|fsr|fsr3,SGSR2|sgsr2", NULL, true, ERR_UPSCALER},
     {"Upscaler", "FSRQuality", SET_CHOICE, F(fsr_quality), 0, 0, 0,
      "NativeAA|native|aa,Quality,Balanced,Performance,UltraPerformance|ultraperf", NULL, true, ERR_FSR},
     {"Upscaler", "Sharpness", SET_FLOAT, F(fsr_sharpness), 0, 0.0f, 1.0f, NULL, NULL, false, ERR_FSR},
@@ -908,6 +945,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Performance", "VSync", vsync, false),
     ON_OFF("Performance", "ShaderPrewarm", shader_prewarm, true),
     ON_OFF("Performance", "LoadingIndicator", loading_indicator, true),  // (ini only: not in the settings menu)
+    ON_OFF("Performance", "JIT", jit, true),
     {"Controls", "FaceButtons", SET_CHOICE, F(face_buttons), 0, 0, 0, "Position|positional|nintendo,Label|labels|xbox",
      NULL, false, ERR_MISC},
     {"Controls", "MenuConfirm", SET_CHOICE, F(menu_confirm), 0, 0, 0, "Original,South,East", NULL, false, ERR_CONFIRM},
@@ -924,6 +962,7 @@ const ConfigSetting g_settings[] = {
     {"Mouse", "MouseSmoothing", SET_FLOAT, F(mouse_smoothing), 0, 0.0f, 0.9f, NULL, NULL, false, ERR_MOUSE},
     {"Mouse", "MouseCapture", SET_CHOICE, F(mouse_capture), 0, 0, 0, "Click,Hunt", NULL, false, ERR_MISC},
     ON_OFF("Mouse", "MenuMouse", menu_mouse, false),
+    ON_OFF("Mouse", "MouseInput", mouse_input, false),
     KEYS("MoveUp", BIND_MOVE_UP), KEYS("MoveDown", BIND_MOVE_DOWN), KEYS("MoveLeft", BIND_MOVE_LEFT),
     KEYS("MoveRight", BIND_MOVE_RIGHT), KEYS("Walk", BIND_WALK), KEYS("A", BIND_A), KEYS("B", BIND_B), KEYS("X", BIND_X),
     KEYS("Y", BIND_Y), KEYS("L", BIND_L), KEYS("R", BIND_R), KEYS("ZL", BIND_ZL), KEYS("ZR", BIND_ZR),
@@ -1362,6 +1401,38 @@ static void append_missing_sections(const char *path, const char *seen) {
     if (o) fclose(o);
 }
 
+#ifdef __ANDROID__
+// [HDR] UnclampedScene's default became Off on Android (HDR_SCENE_DEFAULT). An ini written before says On right under
+// the old "; Default: On" line: the template wrote that pair, not the player (it is not in the settings menu), so it is
+// turned to the new default once. A changed value or comment is left alone; the new comment never matches again.
+static void migrate_hdr_scene(const char *path) {
+    static const char old_cmt[] = "; Default: On", old_val[] = "UnclampedScene = On";
+    static char buf[256 * 1024];
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    bool whole = feof(f);
+    fclose(f);
+    if (!whole) return;
+    buf[n] = 0;
+    char *v = strstr(buf, old_val), *after = v ? v + sizeof old_val - 1 : NULL;
+    if (!v || v == buf || v[-1] != '\n' || (*after && *after != '\r' && *after != '\n')) return;
+    char *e = v - 1;  // (the end of the line before)
+    if (e > buf && e[-1] == '\r') e--;
+    char *c = e - (sizeof old_cmt - 1);
+    if (c < buf || strncmp(c, old_cmt, sizeof old_cmt - 1) || (c > buf && c[-1] != '\n')) return;
+    char tmp[1200];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *o = fopen(tmp, "wb");
+    if (!o) return;
+    bool ok = fwrite(buf, 1, (size_t)(c - buf), o) == (size_t)(c - buf);
+    ok = ok && fputs("; Default: On (Off on Android)", o) >= 0 && fwrite(e, 1, (size_t)(v - e), o) == (size_t)(v - e);
+    ok = ok && fputs("UnclampedScene = Off", o) >= 0 && fputs(after, o) >= 0;
+    if (fclose(o) || !ok || rename(tmp, path)) { remove(tmp); return; }
+    LOG("[config] UnclampedScene: now Off by default on Android (it costs GPU time), %s updated\n", path);
+}
+#endif
+
 // The settings menu's language for a new player (no mhgurecomp.ini yet): the first of the system's preferred languages
 // the menu has (Chinese for every zh locale: the translation is Simplified Chinese, closer to Traditional than English
 // is), else English. A saved Language always stays. MHGU_LOCALE=<language[-country]> (debug) stands for the system's.
@@ -1384,6 +1455,9 @@ static int system_language(void) {
 void config_load(void) {
     char path[1100];
     config_path(path, sizeof path);
+#ifdef __ANDROID__
+    migrate_hdr_scene(path);
+#endif
     FILE *f = fopen(path, "r");
     if (!f) {
         // (DEFAULT_INI, with the system's language in place of English when the menu has it)
@@ -1465,6 +1539,7 @@ void config_load(void) {
     e = getenv("MHGU_RENDER");
     if (e && parse_size(e, &w, &h)) render_auto = false, g_config.render_w = w, g_config.render_h = h;
     if ((e = getenv("MHGU_FSR"))) g_config.fsr = atoi(e) != 0;  // (test runs: MHGU_FSR=0|1, MHGU_FSR_QUALITY=quality...)
+    if ((e = getenv("MHGU_UPSCALER"))) config_parse(config_setting("Method"), e, &g_config);
     if ((e = getenv("MHGU_FSR_QUALITY"))) config_parse(config_setting("FSRQuality"), e, &g_config);
     if ((e = getenv("MHGU_FSR_OBJMOTION"))) g_config.fsr_objmotion = atoi(e) != 0;
     if ((e = getenv("MHGU_FSR_ANIMSURF"))) g_config.fsr_animsurf = atoi(e) != 0;
@@ -1514,9 +1589,9 @@ void config_load(void) {
         // overrides (A/B)
         g_fsr_lod_bias = log2f((float)w / (float)g_fsr_output[0]);
         if ((e = getenv("MHGU_FSR_LODBIAS"))) g_fsr_lod_bias = strtof(e, NULL);
-        LOG("[config] FSR 3.1 %s (x%.1f): the 3D picture at %dx%d, upscaled to %ux%u, sharpness %.2f, texture LOD bias "
-            "%.2f\n", names[g_config.fsr_quality], r, w, h, g_fsr_output[0], g_fsr_output[1], g_config.fsr_sharpness,
-            g_fsr_lod_bias);
+        LOG("[config] %s %s (x%.1f): the 3D picture at %dx%d, upscaled to %ux%u, sharpness %.2f, texture LOD bias "
+            "%.2f\n", g_config.upscaler_method == UPSCALER_SGSR2 ? "SGSR 2" : "FSR 3.1", names[g_config.fsr_quality], r, w, h,
+            g_fsr_output[0], g_fsr_output[1], g_config.fsr_sharpness, g_fsr_lod_bias);
     }
     // Resolution scaling: a 3D picture more than 1080 lines high (the Switch's docked picture) is rendered by the game
     // 1080 lines high, in the same shape (g_render_size: what its code, its cameras and its memory see), and the

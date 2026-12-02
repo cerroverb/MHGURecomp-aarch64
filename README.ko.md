@@ -64,7 +64,7 @@ Android에서 다시 구현했으며, 렌더링에는 Vulkan을 사용합니다.
     - SteamOS 3.7
     - Arch
     - Fedora 40
-- CPU: 2014년 이후 출시된 CPU(AVX2 지원 필요)
+- CPU: 2009년 이후 출시된 CPU(SSE4.2 지원 필요: Intel Core i3/i5/i7 1세대 이상, AMD FX 또는 Ryzen 이상)
 - GPU: 2016년 이후 출시된 GPU(Vulkan 1.2 지원 필요), VRAM 1GB 이상
 - RAM: 4GB
 - Android(실험적): Android 10 이상, Vulkan 1.1을 지원하는 64비트 ARM 기기와 컨트롤러. [Android](#android) 참고.
@@ -281,8 +281,8 @@ Escape, Insert, F1, F7~F12는 리컴프가 사용하므로 지정할 수 없습�
   이 위치는 `mhgurecomp.ini` 옆의 `window.txt`에 저장됩니다(프로그램이 창 위치를 정할 수 없는 Wayland 제외)
 - `[Anti-aliasing]`: `MSAA` (Off / 2x / 4x / 8x), `FXAA` (On / Off), `FXAAMode` (Original / 3_11: GU의 FXAA 대신
   FXAA 3.11을 사용해 텍스처가 더 선명합니다. 기본값 Original)
-- `[Upscaler]`: `FSR` (Off / On, 기본값 Off), `FSRQuality` (NativeAA / Quality / Balanced / Performance /
-  UltraPerformance), `Sharpness`. FSR을 켜면 MSAA와 FXAA를 대신합니다. 자세한 내용: `docs/FSR-PORT.md`
+- `[Upscaler]`: `FSR` (Off / On, 기본값 Off), `Method` (FSR3 / SGSR2, 기본값 FSR3), `FSRQuality` (NativeAA / Quality / Balanced / Performance /
+  UltraPerformance), `Sharpness`. FSR을 켜면 MSAA와 FXAA를 대신합니다. 자세한 내용: `docs/FSR-PORT.md`, `docs/SGSR2-PORT.md`
 - `[Graphics]`: `DrawDistance` (마을과 집회소의 사람들을 얼마나 멀리까지 그리는지: 1 = 게임 기본값,
   2 = 두 배, 0.5 = 절반, 0 = 제한 없음. 최대 10)
 - `[HDR]`: `HDR` (Off / On, 기본값 Off: HDR 디스플레이에서 네이티브 HDR10 또는 scRGB 출력. 이 게임용 RenoDX HDR 모드를
@@ -522,7 +522,8 @@ make -j4 GAME=/c/path/to/game      # 모두 컴파일해 build/에 저장
 
 - `make test-lift`: 게임 명령어 수천 개로 리컴파일러를 Unicorn CPU 에뮬레이터와 비교해 검증합니다.
 - `make clean`: 컴파일된 파일(`obj\`와 `build\`의 프로그램 파일)을 삭제합니다. `build\data`는 유지합니다.
-- `GENARCH=-march=x86-64-v2`: 구형 CPU를 위해 AVX2 없이 게임 코드를 컴파일합니다. 테스트되지 않았습니다.
+- `GENARCH=-march=x86-64-v3`: 기본값인 SSE4.2(`-march=x86-64-v2`) 대신 AVX2 + FMA(Haswell 이상)로 게임 코드를
+  컴파일합니다. 지금까지의 테스트에서는 눈에 띄게 빠르지 않았습니다.
 - `FFMPEG=system`: FFmpeg 라이브러리를 빌드하는 대신 시스템의 것을 링크합니다(아래 참고).
 - Linux: `SDL3=system`, `SHADERC=system`: SDL3 / shaderc를 빌드하는 대신 시스템의 것을 링크합니다(Linux 참고).
 
