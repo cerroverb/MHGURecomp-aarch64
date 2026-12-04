@@ -114,6 +114,8 @@ typedef struct {
     char chat_key[32];        // [Controls] ChatKey: the key that opens a line of chat (runtime/hle/chat.c), by SDL's
                               // name for it ("/", "Y"...); "" none
     char pause_key[32];       // [Controls] PauseKey: Pause/Suspend's key (runtime/pause.h), by SDL's name; "" none
+    char forge_key[32];       // [Controls] ForgeMenuKey: the key that opens and closes Forge's menu (runtime/overlay.cpp),
+                              // by SDL's name; "" none (the settings' Mods tab still opens it)
     int fxaa_mode;            // [Anti-aliasing] FXAAMode: FXAA_*, which FXAA draws while FXAA is on
     int aniso;                // [Graphics] AnisotropicFiltering: 1 (off: the game's own), 2, 4, 8, 16: at least that much on
                               // the game's mipmapped textures (nvn/vulkan/textures.c vk_sampler)
@@ -171,6 +173,7 @@ typedef struct {
     char bottom_panels[256];  // [Dual Screen] Panels: the bottom screen's panels and their cells (bottom_hud.c)
     int bottom_background;    // [Dual Screen] Background: BOTTOM_BG_*, under the panels
     char bottom_wallpaper[64]; // [Dual Screen] Wallpaper: a BMP in the wallpapers folder, "" each in turn
+    int bottom_window;        // [Dual Screen] Window (PC): BOTTOM_WINDOW_*, how the bottom screen's window shows
 } Config;
 // The dual-screen bottom screen: in every build with the Vulkan renderer. The second display is Android's (a
 // Presentation: android/java/.../DualScreen.java, second_display_android.c), or on PC another monitor (an SDL window:
@@ -179,6 +182,9 @@ typedef struct {
 #define MHGU_DUAL_SCREEN 1
 #endif
 enum { BOTTOM_BG_WALLPAPER, BOTTOM_BG_DARK, BOTTOM_BG_BLACK };
+// (FULL: filling the first monitor the game isn't on, never taking the focus, for a touch screen or a handheld's second
+// panel; WINDOWED: an ordinary window to move and size on any monitor, F11 on it for full screen there)
+enum { BOTTOM_WINDOW_FULL, BOTTOM_WINDOW_WINDOWED };
 #define BOTTOM_PANELS_DEFAULT "itembar@0,0 map@0,1 arts3v@2,0"  // (MHXX's quest screen: item, map below, Hunter Arts right)
 // The hub server used when ini Server is empty (runtime/net/ldn.c, server/): the project's public one (an Oracle
 // Cloud VM; a DuckDNS name, so it can move without a release). "" = no default.
@@ -290,6 +296,7 @@ int config_second_display_take_request(void);  // (1 once per request)
 int config_live_combo_window(void);
 int config_live_chat_key(void);  // [Controls] ChatKey as an SDL scancode (0: none)
 int config_live_pause_key(void);  // [Controls] PauseKey as an SDL scancode (0: none)
+int config_live_forge_key(void);  // [Controls] ForgeMenuKey as an SDL scancode (0: none)
 int config_live_bind(int bind, int slot);  // [Keybinds]: one of BIND_*'s keys (Config.binds, or a mod's for now)
 // A mod's keys for BIND_* for now (runtime/forge.c forge_input_setKeybind), over the settings' own; NULL: theirs again.
 // Not saved: mhgurecomp.ini and the settings menu keep the player's.

@@ -321,7 +321,8 @@ Every setting is also in `mhgurecomp.ini`, with a comment above each one that ex
 - `[Village Quests]`: `VillageQuestsInHub` (default On), `HubHP` (default 1.5: Village quests posted in the Hub
   multiply their monsters' HP and part HP by this first, then by the `[Monster HP]` factor)
 - `[Quest Rewards]`: `HoldASend` (default On: at the end of a quest, hold A on the Reward Box's Send to the Item Box
-  screen to send the items to the box one after another)
+  screen to send the items to the box one after another; the same on the Palico Trader's and the Meownster Hunters'
+  boxes)
 - `[Discord]`: `RichPresence` (default On: your Discord profile shows where you are, the monsters you're hunting
   and the map, how many are in your hub or quest; Discord must be running on the same computer), `ShowHunter`
   (default On: your hunter's name, HR and weapon type too)
@@ -434,7 +435,8 @@ To install a mod, put the mod folder in `mods\`. Remove the folder to uninstall 
   what was patched and loaded (`[mods]` lines).
 - Forge plugins (`.nro` in `romfs\nativeNX\plugins\`) are loaded. Forge's own loader (the `exefs\subsdk9` that
   Forge and mods with Forge plugins include) is not needed and is passed over: the port runs the plugins itself. Forge's menu with the plugins' settings opens with
-  Insert (or the key in Forge's own `config.ini`, if a mod includes Forge's files, which can also set `[log] level`),
+  Insert, or the key set as **Forge menu** in Controls, Keybinds (`[Controls] ForgeMenuKey`; Numpad 0 with Num Lock
+  off counts as Insert; Forge's own `config.ini`, if a mod includes Forge's files, can still set `[log] level`),
   or, with a controller alone, with **Open the Forge menu** at the bottom of the settings' Mods tab;
   use the mouse, keyboard or controller in it. On a controller, the button that cancels in the game's menus (when
   nothing in the Forge window is left to cancel) or Start + Back closes it. While it is open the game gets no controller input. Window positions
@@ -462,6 +464,10 @@ Engine modules are native programs that extend the port itself, not the game (fo
 mods or Forge plugins, and **they run with the same rights as the game, so only install ones you trust**. Nothing loads unless
 you ask for it: put the module's folder in `engine_modules\` and add its folder name on a line of its own in
 `engine_modules\enabled.txt`. `log.txt` lists what was loaded. Details for module authors: [docs/ENGINE-MODULES.md](docs/ENGINE-MODULES.md).
+
+For mod makers: mods of the game should always be Forge plugins (or data mods), not engine modules. Forge can already do just
+about anything with the game, and its plugins also run on a Switch and on emulators. Engine modules are for what only makes
+sense in the port, such as another upscaler or Steam Friends integration ([more](docs/ENGINE-MODULES.md#use-forge-for-game-mods)).
 
 Launchers and mod managers can tell from the game's exit code whether it closed normally or crashed, and whether the crash
 was in the game, the port, a Forge plugin, a subsdk mod or an engine module: [docs/EXIT-CODES.md](docs/EXIT-CODES.md).

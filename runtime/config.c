@@ -116,6 +116,7 @@
     .combo_window = COMBO_LENIENT,                                                                  \
     .chat_key = "/",                                                                                \
     .pause_key = "Pause",                                                                           \
+    .forge_key = "Insert",                                                                          \
     .menu_chord = 1,                                                                                \
     .title_back_exit = 1,                                                                           \
     /* [Mouse] */                                                                                   \
@@ -172,6 +173,7 @@
     .bottom_panels = BOTTOM_PANELS_DEFAULT,                                                         \
     .bottom_background = BOTTOM_BG_DARK,                                                            \
     .bottom_wallpaper = "",                                                                         \
+    .bottom_window = BOTTOM_WINDOW_FULL,                                                            \
 
 Config g_config = {CONFIG_DEFAULT_VALUES};
 Config config_defaults(void) { Config c = {CONFIG_DEFAULT_VALUES}; return c; }
@@ -464,6 +466,11 @@ static const char DEFAULT_INI[] =
     "; Default: Pause\n"
     "PauseKey = Pause\n"
     "\n"
+    "; The key that opens and closes the Forge menu (the Forge plugins' settings). Numpad 0 with Num Lock off counts as\n"
+    "; Insert. A key's name as the settings menu shows it, or nothing for none (the settings' Mods tab still opens it)\n"
+    "; Default: Insert\n"
+    "ForgeMenuKey = Insert\n"
+    "\n"
     "[Mouse]\n"
     "; Mouse sensitivity\n"
     "; Default: 1.0\n"
@@ -502,7 +509,7 @@ static const char DEFAULT_INI[] =
     "; (ItemLeft / ItemRight: one item per press, in a hunt, without holding L).\n"
     "; Up to two each, separated by a comma, or None.\n"
     "; Mouse buttons: Mouse Left, Mouse Right, Mouse Middle, Mouse 4, Mouse 5, Wheel Up, Wheel Down.\n"
-    "; Esc, Insert, F1 and F7 to F12 are the recomp's own keys.\n"
+    "; Esc, F1 and F7 to F12 are the recomp's own keys.\n"
     "MoveUp = W\n"
     "MoveDown = S\n"
     "MoveLeft = A\n"
@@ -654,7 +661,7 @@ static const char DEFAULT_INI[] =
     "HubHP = 1.5\n"
     "\n"
     "[Quest Rewards]\n"
-    "; At the end of a quest, press and hold A on the Reward Box (Send to the Item Box option) to rapidly send items one-by-one, similar to World/Rise/Wilds.\n"
+    "; At the end of a quest, press and hold A on the Reward Box (Send to the Item Box option) to rapidly send items one-by-one, similar to World/Rise/Wilds. The same on the Palico Trader's and the Meownster Hunters' boxes.\n"
     "; Default: On\n"
     "HoldASend = On\n"
     "\n"
@@ -781,6 +788,14 @@ static const char DEFAULT_INI[] =
     "; Empty: each BMP of the folder in turn, 30 seconds each\n"
     "; Default: (empty)\n"
     "Wallpaper =\n"
+#ifndef __ANDROID__
+    "\n"
+    "; The bottom screen's window: FullScreen (it fills the first monitor the game isn't on and never takes the focus from\n"
+    "; the game: a small touch screen, a dual-screen handheld's second panel) or Windowed (an ordinary window you move and\n"
+    "; size on any monitor, the panels kept in shape; click it and press F11 for full screen on its monitor and back)\n"
+    "; Default: FullScreen\n"
+    "Window = FullScreen\n"
+#endif
 #endif
     ;
 
@@ -977,6 +992,7 @@ const ConfigSetting g_settings[] = {
     {"Controls", "ComboInputWindow", SET_CHOICE, F(combo_window), 0, 0, 0, "Lenient,Strict", NULL, false, ERR_MISC},
     {"Controls", "ChatKey", SET_TEXT, F(chat_key), sizeof g_config.chat_key, 0, 0, NULL, NULL, false, ERR_MISC},
     {"Controls", "PauseKey", SET_TEXT, F(pause_key), sizeof g_config.pause_key, 0, 0, NULL, NULL, false, ERR_MISC},
+    {"Controls", "ForgeMenuKey", SET_TEXT, F(forge_key), sizeof g_config.forge_key, 0, 0, NULL, NULL, false, ERR_MISC},
     {"Mouse", "MouseSensitivity", SET_FLOAT, F(mouse_sensitivity), 0, 0.1f, 10.0f, NULL, NULL, false, ERR_VIEW},
     {"Mouse", "MouseSensitivityY", SET_FLOAT, F(mouse_sensitivity_y), 0, 0.1f, 10.0f, NULL, NULL, false, ERR_MOUSE},
     ON_OFF("Mouse", "MouseInvertY", mouse_invert_y, false),
@@ -998,6 +1014,7 @@ const ConfigSetting g_settings[] = {
     {"Dual Screen", "Panels", SET_TEXT, F(bottom_panels), sizeof g_config.bottom_panels, 0, 0, NULL, NULL, false, ERR_PANELS},
     {"Dual Screen", "Background", SET_CHOICE, F(bottom_background), 0, 0, 0, "Wallpaper,Dark,Black", NULL, false, ERR_MISC},
     {"Dual Screen", "Wallpaper", SET_TEXT, F(bottom_wallpaper), sizeof g_config.bottom_wallpaper, 0, 0, NULL, NULL, false, ERR_WALLPAPER},
+    {"Dual Screen", "Window", SET_CHOICE, F(bottom_window), 0, 0, 0, "FullScreen,Windowed|Window", NULL, false, ERR_MISC},
 #endif
     {"Multiplayer", "Join", SET_TEXT, F(ldn_join), sizeof g_config.ldn_join, 0, 0, NULL, NULL, false, ERR_NET},
     {"Multiplayer", "Server", SET_TEXT, F(ldn_server), sizeof g_config.ldn_server, 0, 0, NULL, NULL, false, ERR_SERVER},
