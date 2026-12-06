@@ -834,6 +834,33 @@ curve.py (height every 100 ms of the leap). Finding the code: the zako set lists
 area, species byte = ems number) gave 0x28 for Volcano / Volcanic Hollow only; interpwatch on status +0x44 with the
 class's vtable entries (0x1a15944) as the function list showed the writers.
 
+Plesioth at 30 against 60 fps (2026-12-05): its hop out of the water fixed; the rest small, not fixed. Reported: online,
+Plesioth "teleports" slightly more often than other monsters; players suspected a host at 60 fps and a client at 30 (the
+owner sends each new action with the monster's position; the others put it there). Sweep (rig scratchpad
+C:\MHGURecompile\scratch-ples: Hub quest 10656, MHGU_START_AREA=1, MHGU_EMACT_PLACE=700_0, every action forced with
+emsweep, 30 and 60 fps alternated back to back per action, 3 pairs each; one sweep at 30 then 60 then 90 misled: the
+water moves 6:4-6:7 pick a heading from the target, so compare only back to back): of 24 moving actions most paths match
+within 10-40 units. 6:14, the hop out of the water, peaked ~136 higher at 60 fps (~180 at 90); landing the same. It is
+launched from under the water (speed 144, gravity -6 a frame) and moved by 0x27d7c4, which ends in the ground lift
+0x2bf0f4 (below the ground: set there, returns 1; the hop's code at 0xf69f78 ignores that while it rises): the first
+move ends below the ground, so the arc starts from the ground one update into the hop, 2 frames at 30 fps (speed 132),
+1 at 60 (138). Fix (runtime/hle/emjump.c, hook on 0x2bf0f4 for that caller only): while less than 2 frames of the hop
+have gone by, a lift leaves the monster as far under the ground as the arc still rises by frame 2, so it is at the ground
+at frame 2 with speed 132, as at 30 fps. Peak 2164-2165 at 30, 60 and 90 fps (3 hops each; before 2251-2263 / 2366-2398
+/ 2445). MHGU_NO_EMJUMP=1: the original; MHGU_LOG_EMJUMP=1 logs the lifts. No other of the 131 calls of 0x27d7c4 /
+0x27d718 is followed by that "landed while rising" test. Not fixed, small: the lunges 7:34 / 7:36 ~70 units (5-7%)
+shorter at 60 fps, 6:0's leap ~100, 6:5 / 6:10 ~20-30. Traced (MHGU_MOTRACE=1, now with "[setmo]": every motion set on
+a large monster, 0xb54640: layer, motion, flags, blend, the frame it replaced; all through 0x73a38c): the motions
+themselves end the same (frame = length at both rates) and their root motion covers the same frames. The difference is
+when the monster's own code cuts a motion short: 7:34's wind-up (motion 4) was cut at frame 12.015 at 60 fps and 14.000
+at 30 (a check like frame > 12; 60 fps frames drift above whole numbers when a frame runs long, step 1.015 then, ~3.5%
+of updates here), so the lunge starts 2 frames sooner, and the old motion's last root delta, applied in the new motion's
+first update, is 1 frame of movement at 60 fps and 2 at 30. These checks are in each monster's action code, evaluated
+on the 2-frame grid at 30 fps and every frame at 60: up to a frame of movement apart per cut, in either direction, and
+they differ between two 30 fps players too when one has long frames. No single place to align them (the motion player's
+own end test, 0xb51f2c / 0xb51f68, isn't where they come from). Dead end: the wall push (0x2a74b8, sphere sweep
+0x249a84) behaves the same at both rates.
+
 Running with the Moofy (2026-11-22): fixed. Reported: in Bherna, carrying the Moofy and running (R held) is far too
 fast at 240 fps; walking with it is right. The carry run (action function 0x494200, motions 0xc91 / 0xc92) moves the
 hunter by the animation (cModel root motion, 0xb55aa0, step-based) and in its state 1, every update the stick is held,
@@ -1851,7 +1878,7 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   fwprintf before and so never reached log.txt or logcat. The Makefile now rebuilds the FSR C++ objects when those
   forced headers change (header dependencies aren't tracked). Next: that log from the reporter.
 
-## Steam Deck: terrain flickering black in Deserted Island area 6 (issue #232, fixed 2026-11-25)
+## Steam Deck: terrain flickering black in Deserted Island area 6 (issue #232, fixed 2026-11-25, again 2026-12-05)
 
 - Symptom (RADV only: Steam Deck, Mesa 26.0.0-devel VANGOGH): terrain and its decals, sometimes parts of monsters,
   flicker black for a frame, two or three times every few seconds. Either a square around the hunter or everything but
@@ -1878,6 +1905,14 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   MHGU_VK_BIAS_SYNC=1 / 0 turns it on / off on any driver. Cost on the Deck (paused in area 6, gpuprof): GPU busy
   5.34 -> 5.92 ms a frame, 60 fps unchanged. Off on the R9 (AMD's Windows driver). Checked on the Deck: rock broken,
   small monsters around, the pause screen: no flicker.
+- Still there in 0.20.3 - 0.21.4 (2026-12-05), with the workaround on: reports from Deserted Island harvest tours (Hub
+  10201 on an LCD Deck with Mesa 26.1.99; on the user's Deck in area 6 after a while, no rock needed). Repro now:
+  MHGU_QUICKHUNT=822 (Harvest Tour: Deserted Island, Village high rank) MHGU_START_AREA=6, pause where it flickers.
+  Bisected live again (MHGU_CONTROL "biassync" modes, temporary): a barrier before every draw and clear of a depth-only
+  pass hid it; the 0.20.3 rule didn't (switching back brought it straight back); adding depth / stencil state changes
+  didn't; adding program changes (st.program differs from the draw before) did. RADV_DEBUG=nobinning didn't (this
+  Mesa has no switch for out-of-order rasterization). So the workaround now also starts a new pass where a depth-only
+  pass's program changes. Cost (paused, gpuprof, 3D at 1920x1080): GPU busy 15.0 -> 15.75 ms a frame.
 
 ## Switch 2 controllers on Windows: SDL3 built with libusb (2026-11-26)
 
