@@ -1775,6 +1775,26 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   side by side (Equipment Box, 1080p): better, but the stretched one reads more easily for some, so it stays an option
   ("Bold text"; its help names dyslexia).
 
+## The village walk's lurch: [Graphics] FixWalkCycle (2026-12-05)
+
+- Walking in the village, the hunter, and the camera that follows them, lurched forward once every stride (every 1.23 s
+  of game time, at any frame rate). The cause is the game's data: the root motion of lco_3 motion 2
+  (player\mot\co\lco_3 in arc/player/lobby/com.arc, codec 4) moves the hunter 2.73 units a frame until frame 103 of
+  the loop (36..110), then 2.87 3.15 4.71 3.89 2.56 2.56 2.38: the keys from frame 103 to 109 are dense and uneven.
+  Player snapshots (the hunter's +0x40 at every update) matched the decoded keys to 0.05.
+- runtime/hle/walkcycle.c fixes it in memory as the game loads a motion list (rMotionList::load 0xd49e78, after the
+  file's offsets are made pointers): only a root track whose 30 keys and bounds hash (FNV-1a) to the game's data is
+  changed, and the result must hash to the data that was tested, or the keys are put back. The keys at frames 103-107
+  and 109 go onto the straight line between the keys at frames 96 and 110, which are kept: 2.95 units a frame to the
+  loop's end, the loop's displacement (212.3) and so the walking speed unchanged, the same keys and bytes. A mod that
+  changes the walk is left as it is. (The first version, PR #532, wrote the fixed entry to cache/datafix as a partial
+  archive under the mods at start; the in-memory one gives the same keys, checked against that version's tested file
+  hash, with no files and no RomFS layer.)
+- [Graphics] FixWalkCycle (default On, in the settings menu's Graphics tab, after a restart; MHGU_FIX_WALK=0/1
+  overrides it).
+- Checked in the game: no lurch left in 600 updates (16 before). A scan of every motion in lobby/com.arc found no other
+  root track like it. Not checked: other regions' or versions' data (a different hash leaves the track as it is).
+
 ## 5.1 surround output: [Audio] Output (2026-11-14)
 
 - MHGU always mixes in 5.1: its device sink has six inputs (FL FR FC LFE BL BR, the final mix's buffers 0-5) and it
@@ -2156,6 +2176,17 @@ matter for this. Checked with quest 101: 85 partial arcs (9 MB, in place of 237 
 of them reached the hunt, the same 88 arcs read as without mods, a weapon texture changed on screen. Merged arcs are
 full size in cache/arcmerge, and old ones aren't removed. A start with the merges cached reads only the entry tables,
 unless a second mod changes the same arc (then all three files are read again, to report overlaps).
+
+nativeNX/partial/ (romfs.c take_partial / keep_partial / apply_partial, 2026-12-05, uncommitted): a mod's
+romfs/nativeNX/partial/<folder>/<path under nativeNX> archives merge over nativeNX/<path>, after the mod's other files,
+folders in alphabetical order (case ignored), and never take the file's place (File.partial = 3; one that can't be
+merged is logged and left out; files that aren't archives, or archives the game hasn't, are dropped with a log line).
+It's the layout of the emulators' "Partial Archives" Forge plugin (C:\MHGURecompile\partial-forge, no repo, notes in
+its NOTES.md): an emulator's LayeredFS puts a mod's file in the game's place, so a trimmed archive at the game's own
+path can't be completed there. forge.c doesn't start a plugin named "Partial Archives"; MHGU_FORGE_PARTIAL=1 starts
+it and leaves nativeNX/partial/ as plain files (tests). Checked: the user's four trimmed mods moved into partial/
+folders (7929 archives) give the same 7927 merges in cache/arcmerge, byte for byte, as an independent Python merge;
+quest 101 reached (scratch-partial).
 
 Forge plugins (runtime/forge.c, interp.c; 2026-10-21): Forge (github.com/Fexty12573/forge) is a loader for code mods:
 its own module (exefs subsdk9) loads .nro plugins from the RomFS folder nativeNX/plugins/ and gives them hooks,
