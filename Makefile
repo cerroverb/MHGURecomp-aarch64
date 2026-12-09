@@ -290,27 +290,22 @@ else
 RT_CXX   := $(O)/rt/nvn/vulkan/vma.o $(FSR_OBJ) $(O)/sgsr2/src/sgsr2_glsl.o
 # DUAL_SCREEN=1: the bottom screen ([Dual Screen] SecondDisplay) also on a panel the compositor leases (drm-lease-v1, a
 # dual-screen handheld's second panel in gamescope): runtime/nvn/vulkan/second_display_drmlease.c and
-# third_party/azahar-drm-lease (GPLv2 or later: the program built with it is under the GPL). Without a leasable panel
-# second_display_desktop.c runs, its second_display_tick called from second_display_drmlease.c's.
-# wayland-client and libdrm: headers here, opened at run time.
+# third_party/drm-lease (drm_lease.c on dslease, MIT). Without a leasable panel second_display_desktop.c runs, its
+# second_display_tick called from second_display_drmlease.c's. Links wayland-client and libdrm.
 ifeq ($(DUAL_SCREEN),1)
-LEASE     := third_party/azahar-drm-lease
+LEASE     := third_party/drm-lease
+DSLEASE   := $(LEASE)/dslease
 LEASE_GEN := $(O)/lease
-LEASE_OBJ := $(patsubst $(LEASE)/%.cpp,$(LEASE_GEN)/%.o,$(wildcard $(LEASE)/*.cpp)) $(LEASE_GEN)/drm-lease-v1-protocol.o
-LEASE_INC := -I$(LEASE) -I$(LEASE_GEN) -idirafter /usr/include/libdrm
+LEASE_SRC := $(LEASE)/drm_lease.c $(wildcard $(DSLEASE)/src/*.c) $(DSLEASE)/protocol/drm-lease-v1-protocol.c
+LEASE_OBJ := $(patsubst %.c,$(LEASE_GEN)/%.o,$(LEASE_SRC))
+LEASE_INC := -I$(LEASE) -I$(DSLEASE)/include -I$(DSLEASE)/protocol $(shell pkg-config --cflags libdrm wayland-client)
 RT_CXX    += $(LEASE_OBJ)
 RTFLAGS   += -DMHGU_DRM_LEASE -I$(LEASE)
+LDFLAGS   += $(shell pkg-config --libs libdrm wayland-client)
 $(O)/rt/nvn/vulkan/second_display_desktop.o: RTFLAGS += -Dsecond_display_tick=second_display_desktop_tick
-$(LEASE_GEN)/drm-lease-v1-client-protocol.h: $(LEASE)/drm-lease-v1.xml
+$(LEASE_GEN)/%.o: %.c $(wildcard $(LEASE)/*.h $(DSLEASE)/include/*.h)
 	@mkdir -p $(dir $@)
-	wayland-scanner client-header $< $@
-$(LEASE_GEN)/drm-lease-v1-protocol.c: $(LEASE)/drm-lease-v1.xml
-	@mkdir -p $(dir $@)
-	wayland-scanner private-code $< $@
-$(LEASE_GEN)/drm-lease-v1-protocol.o: $(LEASE_GEN)/drm-lease-v1-protocol.c
-	$(CC) -O2 -g -c $< -o $@
-$(LEASE_GEN)/%.o: $(LEASE)/%.cpp $(wildcard $(LEASE)/*.h) $(LEASE_GEN)/drm-lease-v1-client-protocol.h
-	$(CXX) -std=c++20 -O2 -g -Wall -fno-strict-aliasing $(LEASE_INC) -c $< -o $@
+	$(CC) -std=gnu11 -O2 -g -Wall $(LEASE_INC) -c $< -o $@
 endif
 endif
 
@@ -593,13 +588,13 @@ $(B)/mhgurecomp-%.otf: extras/mhgurecomp-%.otf
 	cp $< $@
 cjkfont: $(addprefix $(B)/,$(CJK_FONTS))
 
-LICENSE_TXT = $(B)/licenses/LICENSE.txt $(B)/licenses/THIRD_PARTY_NOTICES.txt $(if $(LEASE),$(B)/licenses/Azahar-GPLv2.txt) $(if $(AV_DEPS),$(B)/licenses/FFmpeg.txt) \
+LICENSE_TXT = $(B)/licenses/LICENSE.txt $(B)/licenses/THIRD_PARTY_NOTICES.txt $(if $(LEASE),$(B)/licenses/dslease.txt) $(if $(AV_DEPS),$(B)/licenses/FFmpeg.txt) \
               $(if $(SDL_DEPS),$(B)/licenses/SDL3.txt) $(if $(SHADERC_DEPS),$(B)/licenses/shaderc.txt) \
               $(if $(ZSTD_DEPS),$(B)/licenses/zstd.txt)
 licenses: $(LICENSE_TXT)
-$(B)/licenses/Azahar-GPLv2.txt: $(LEASE)/license.txt
+$(B)/licenses/dslease.txt: $(DSLEASE)/LICENSE $(wildcard $(DSLEASE)/LICENSES/*)
 	@mkdir -p $(dir $@)
-	cp $< $@
+	cat $^ > $@
 $(B)/licenses/%.txt: %
 	@mkdir -p $(dir $@)
 	cp $< $@

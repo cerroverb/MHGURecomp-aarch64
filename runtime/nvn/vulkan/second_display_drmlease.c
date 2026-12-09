@@ -6,10 +6,10 @@
 // does, this file shows the bottom screen there; if not (a desktop session such as Plasma, where both panels are outputs
 // of their own), second_display_desktop.c's window on another monitor does (its second_display_tick, built under the
 // name second_display_desktop_tick: Makefile).
-//   MHGU_SECOND_DISPLAY_CONNECTOR=<name>   that connector (default: the first internal panel offered)
+//   MHGU_SECOND_DISPLAY_CONNECTOR=<name>   that connector (default: the first one offered)
 //   MHGU_SECOND_DISPLAY_ROTATION=0|90|180|270   the picture's turn, counter-clockwise (default: the connector's panel
 //                                               orientation)
-//   MHGU_SECOND_DISPLAY_TOUCH=auto|<path>|<name>|off   the panel's touchscreen, for its panels (bottom_hud.c; default
+//   MHGU_SECOND_DISPLAY_TOUCH=auto|<name>|off   the panel's touchscreen, for its panels (bottom_hud.c; default
 //                                                  auto). The device is grabbed: the compositor stops seeing it while
 //                                                  the panel is leased
 //   MHGU_SECOND_DISPLAY_HZ=1..240   how often the picture changes (default 60: the game's own rate)
@@ -75,7 +75,7 @@ static struct {
 
 // ---- the picture
 // A panel pixel for the point (u, v) of the upright picture, which is width x height (the panel's mode, turned).
-// rotation counts as DRM does, counter-clockwise: Right Side Up, Azahar's 270, puts the picture's top at the panel's right.
+// rotation counts as DRM does, counter-clockwise: Right Side Up, 270, puts the picture's top at the panel's right.
 static void put(uint32_t u, uint32_t v, uint32_t color) {
     uint32_t pw = s.extent.width, ph = s.extent.height, x, y;
     switch (s.out.rotation) {

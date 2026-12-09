@@ -685,8 +685,7 @@ Thor), the bottom screen goes on that panel through the lease, and touch is read
 Without such a panel (a desktop session, where both screens are outputs of their own) the window on another monitor is
 used as in every other build. The setting is the same Bottom screen row in the settings menu (Display, Dual Screen, off
 by default, `[Dual Screen] SecondDisplay`). The lease backend is `runtime/nvn/vulkan/second_display_drmlease.c`, with
-the lease and touch code from Azahar in `third_party/azahar-drm-lease` (GPLv2 or later, so a program built with
-`DUAL_SCREEN=1` is under the GPL). The release archives also carry a few wallpapers in `wallpapers`
+the lease and touch code in `third_party/drm-lease` (dslease, MIT). The release archives also carry a few wallpapers in `wallpapers`
 (`dual_screen/wallpapers/README.txt`).
 
 From Windows, the Linux build can be made in WSL with Arch Linux (`wsl --install -d archlinux`), straight from the
