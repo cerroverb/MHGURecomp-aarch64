@@ -403,7 +403,14 @@ puts the UI back to its first state (+0x3c = 0). The counter UI sees a village o
 the whole UI flipped, a Local Play hub's list came out empty (and the rows held the old categories' Hub quests).
 Joining a posted quest looks its data up in the list (0x5ba50c): a quest from the other list is loaded on demand
 (rQuestData loc\quest\questData\questData_<n>, resource manager *0x2326a64 vtable +0x30, mode 2) and appended -
-before that the joiner had to switch to the same list ("You do not meet the requirements"). Quest numbers: group *
+before that the joiner had to switch to the same list ("You do not meet the requirements"). Only a quest its own list
+would hold for this save is loaded (2026-12-10): the filter 0x5b8090 again, with a village's counter type for a Village
+quest (plus the unlock check) or the area's own for the rest; it only compares the number with the save's star ranges.
+And nothing is loaded while the categories are built (0x5b85d8, departures included), which looks up every quest
+number of quest_group (0x5b9430): before, each departure from the Hub or Pub loaded whatever the list lacked until it
+held 864 (issue #452's log: 230 G-rank quests, never in the Hub's list for any save - the full testsave lists 584
+there too; a Pub run here: 50 Village quests, list full).
+Quest numbers: group *
 10000 + star * 100 + index (0 Village, 1 Hub, 2 Arena, 3 Village training, 4 Special Permit). HP: a Village quest
 started from the Hub or Pub gets [Village Quests] HubHP (default 2.0, 1.6 since 2026-11-16, 1.5 since 2026-11-20) first, then the [Monster HP] factor for the number of
 hunters (runtime/hle/hpscale.c; the host's values in a hub, sent with the others). Tested (2026-10-22, two
@@ -2121,6 +2128,20 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   hand-written LDG / SHF shader in the emitted form compiles; a town run with MHGU_VK_NO_INT64=1 under validation
   showed nothing new, 0 prewarm failures. Not checked: a scene that draws one of the converted shaders (the town
   draws none of them, with the mode off either), a real LDG / STG shader, an Intel GPU.
+
+## Stick camera smoothing: [Controls] StickCameraSmoothing (2026-12-11, issue #443)
+
+- Controller players found the hunt camera floaty. The right stick handler (0x2255cc) only moves the camera's heading
+  (+0x9e8 / +0x9ec); the camera update (0x225308) eases the angles it is at (+0x9e0 / +0x9e4) toward it with 0x21c3cc,
+  a share of the gap times the frame time. Mouse look and the camera keys already skip that (mousecam.c).
+  `StickCameraSmoothing = Off` (settings menu Controls tab, default On, live at Save) adds the handler's turn to the
+  eased angles too, after it runs (mousecam.c stick_unsmoothed); not while the aim camera has the camera. Only the turn
+  is applied, so a gap the camera was already easing through (the L reset) still eases.
+- Checked (scratch-cam seq_smooth*.sh, testsave/save_0, quest 101, 240 fps, hidden window): right stick held 2 s, On
+  the eased yaw trails the heading by 0xF42 units (21 degrees) and settles ~0.6 s after release; Off they are equal
+  every sample and it stops on release. Off, the stick's pitch matches too, and L's reset behind the hunter still eases.
+  Host tests pass. Not checked: a real controller, aiming / walking while aimed, the Prowler, the D-pad camera of the
+  Control Types that have one (the same handler), Android.
 
 ## Next steps
 1. Modding tools: decode resident.arc tables (weapon00..14 Base/Level data: record layouts derivable from the game
