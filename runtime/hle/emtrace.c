@@ -166,6 +166,15 @@ static void frame(Cpu *c) {
         uint32_t pl = sp && slot < 4 ? LD32(sp + 0x1c + 4 * slot) : 0;
         if (pl && art)
             for (uint32_t n = 0; n < 3; n++) ST16(pl + 0x2758 + 2 * n, LD16(pl + 0x275e + 2 * n));
+        // (our hunter's area: each change, and its position twice a second, "[ez]")
+        static int zone_last = -1;
+        static uint64_t zone_ns;
+        if (pl && ((int)LD8(pl + 0x1054) != zone_last || now - zone_ns >= 500000000ull)) {
+            if ((int)LD8(pl + 0x1054) != zone_last) LOG("[ez] hunter area %d -> %u\n", zone_last, LD8(pl + 0x1054));
+            zone_last = LD8(pl + 0x1054), zone_ns = now;
+            LOG("[ez] hunter in %u at %.1f %.1f %.1f act %04x:%u step %.3f\n", LD8(pl + 0x1054), (double)LDF(pl + 0x40),
+                (double)LDF(pl + 0x44), (double)LDF(pl + 0x48), LD16(pl + 0x2506), LD16(pl + 0x250a), (double)step);
+        }
         if (pl && g_art_req >= 0 && g_art_req < 3) {
             ST32(pl + 0x143c, LD32(pl + 0x143c) | 1u << g_art_req);
             LOG("[cj] art %d asked for (gauge %u/%u)\n", g_art_req, LD16(pl + 0x2758 + 2 * g_art_req), LD16(pl + 0x275e + 2 * g_art_req));
@@ -257,11 +266,12 @@ static void frame(Cpu *c) {
             // (and our hunter's position, x z: for how an action aims at the hunter)
             uint32_t gc = LD32(0x1a8ca48u), sp = LD32(0x1a85b58u), slot = gc ? LD32(gc + 0x30) : 4;
             uint32_t pl = sp && slot < 4 ? LD32(sp + 0x1c + 4 * slot) : 0;
-            // (then the ground height under it, status +0x5b4; the action's sub-state +0x1a1; vertical speed +0x14)
-            LOG("[em] %08x %.1f ms act %08x pos %.1f %.1f %.1f yaw %d spd %.3f step %.3f pl %.1f %.1f gnd %.1f sub %u vy %.2f\n", en,
+            // (then the ground height under it, status +0x5b4; the action's sub-state +0x1a1; vertical speed +0x14; our hunter's
+            // action and height)
+            LOG("[em] %08x %.1f ms act %08x pos %.1f %.1f %.1f yaw %d spd %.3f step %.3f pl %.1f %.1f gnd %.1f sub %u vy %.2f pa %04x:%u py %.1f\n", en,
                 (double)(now - g_seen[s].start_ns) / 1e6, act, x, y, z, (int)(LD32(info + 0x54) & 0xffff), LDF(info + 0x398), step,
                 pl ? (double)LDF(pl + 0x40) : 0.0, pl ? (double)LDF(pl + 0x48) : 0.0, (double)LDF(info + 0x5b4), LD8(info + 0x1a1),
-                (double)LDF(info + 0x14));
+                (double)LDF(info + 0x14), pl ? LD16(pl + 0x2506) : 0u, pl ? LD16(pl + 0x250a) : 0u, pl ? (double)LDF(pl + 0x44) : 0.0);
         }
     }
     if (__atomic_load_n(&g_sweep, __ATOMIC_ACQUIRE) && !g_req) {

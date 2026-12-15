@@ -132,6 +132,11 @@ Fixed on the way (2026-10-20):
 - Frame rate: the settings' FPS or MHGU_FRAMERATE (default 60, 30..240) writes the engine's target fps (float at +0x3c of the object in
   global 0x2326764, the field theboy181's 60fps patch sets) each frame. Above the monitor's refresh rate it needs
   VSync = Off: see "Frame rates above 60". MHGU_VSYNC=0/1 overrides the setting: no vsync / classic vsync.
+- VSync = Off / On / Smooth (2026-12-13, issue #558): On ("Low latency" in the menu) is mailbox, Smooth is FIFO. The
+  report (RTX 4070 SUPER, 60 Hz, FPS 60, CapFrameX): with mailbox the game's ~59.974 fps, timed by its own clock, drifts
+  across the display's latch point every ~35-40 s and for ~10 s lands on either side of it: 102 frames never shown and
+  bursts of 33 ms frames (display 1% low 30 fps); FIFO in the same hunt: no frame dropped, one 33 ms repeat per
+  crossing (1% low 57 fps), ~3 ms more delay. Default left at On: FIFO cost the R9 whole vblanks on late frames.
 - Open: a white flashing bar the user saw in pause menu > Status (not found yet: need a screenshot); lens flare
   blocks when first entering an area (draws skipped while shaders compile: much reduced, see "Fidelity audit").
 
@@ -657,7 +662,7 @@ tested: a real NAS, Linux, Proton.
 
 ## Frame rates above 60 (2026-10-21)
 
-ini [Performance] FPS = 30..240 (default 60), VSync = On / Off (default On). The engine's own limiter (main
+ini [Performance] FPS = 30..240 (default 60), VSync = On / Off (default On; Smooth = FIFO since 2026-12-13). The engine's own limiter (main
 0xda5d00) sleeps to the target in its system object (+0x3c; the 90 / 120 fps cheat codes, `[main+0x18A6210]+0x243C`,
 are this same float) and gives game logic the measured frame time as a step in 60 fps frames (+0x68: 1.0 at 60, 2.0
 at 30, ~0.42 at 144; capped at +0x70 = 16). There is no fixed timestep: one game update per presented frame.
@@ -1073,6 +1078,35 @@ in the hunter's frame; needs MHGU_PLCOLL=2 MHGU_COLLTRACE=1: dummy.c now traces 
 its position and heading), rates.py, seq_cjact.sh (SAVES=saves_glav). MHGU_ATKSTEP_GRID=1 brings back the 11-28 rule.
 Not checked: the real counter against a monster's hit after this (plact only), a reporter's own setup; quest 605's
 monster is too large to show the miss (its head sits behind a hunter 300 cm away), so the evidence is the geometry.
+
+Body pushes between hunters and monsters (2026-12-13, runtime/hle/pushstep.c, issue #23: "attacks from many monsters
+displace the hunter a considerable distance", and rolling into a monster changes where the roll ends; GIFs on yuzu at
+60 fps and 0.21.2 at 120 fps, Boltreaver Astalos, move 7:160). The body-push pass 0x37c518 runs once an update: 0x37c540
+clears every character's push (hunter +0x1040 vector, +0x1050 flag; monster status +0x530), then 0x37c9d0 tests each
+hunter's sphere (radius 50) against each large monster's body shapes (0x37cf40, also other objects 0x37d7d8 / 0x37dfb4),
+0x37cbf0 hunters against hunters, 0x37ce14 monsters against monsters. The push is the whole overlap (the sum of the
+shape tests' directions at the deepest one's length), handed by 0x37f188 and its twins to the lighter of the two by
+weight class (0x2aa278; half each when equal), and a hunter's is added to its position in its next update (0x49c644).
+Found by watching hunter +0x40 under the interpreter (writers: root motion 0xb55aa0, velocity 0x739f4c, rotated root
+motion 0x73a794, and 0x49c644 adding +0x1040) and a scan for stores to +0x1040..+0x1048. No step in any of it: the 30 fps
+game samples the overlap 30 times a second, and a body part sweeping through the hunter (Astalos' spin) is caught on
+one or two of its updates; at 240 fps on every update, each pushing the hunter out by the little the part moved, so it
+is carried along with the part. Measured (scratch-push rig, quest 41611, 7:160 forced 400 cm from the hunter,
+MHGU_PUSHTRACE=1): thrown by the hit (0040:25), the hunter took 46-93 units of push at 30 fps (2 updates) and 240-1232
+at 240 fps (up to 45 updates of 5-11 units in the air beside the spinning body); where it landed varied from 674 to
+1098 units away at 240, 811-927 at 30. Fix: below a step of 2, the clearing runs every update and the tests only on the
+updates that end one of the 30 fps game's 2-frame steps (step summed). After: 31-154 units of push at 240 fps, landing
+805-838 away (30 fps: 811). The cost: a hunter pressed into a monster sinks in for up to a 30 fps step before it is
+pushed out (seen: 0.5 units an update, popped out every 8th at 240 fps), as on the Switch between two of its frames.
+MHGU_NO_PUSHSTEP=1: the original; MHGU_LOG_PUSHSTEP=1: passes run / skipped a second. Debug aids added: dummy.c
+MHGU_PUSHTRACE=1 (every push our hunter is part of, with both vectors and its action), MHGU_DUMMY_FIXED=1 (the held
+monster placed once, again at each "dummy" command, the hunter free; MHGU_DUMMY_NOSTOP=1 keeps its motion running: with
+its motion stopped the dummy takes no body pushes at all), emtrace level 2 also logs the hunter's action and height
+("pa", "py"), MHGU_SUMMON_NOPIN keeps the first spot for MHGU_EMACT_PLACE. Rig C:\MHGURecompile\scratch-push: run.sh
+<tag> <fps> [quest] (default 41611, the scratch-glav Pub route, hidden), seq_act.sh (emact $ACT), seq_roll.sh /
+seq_walk.sh (with MHGU_DUMMY_FIXED), seq_watch.sh (interpwatch over $FNS at hunter +$OFF), tot.py (pushes per forced
+move), ana2.py / path.py (hunter paths). Not checked: by the reporter or in real play; the roll itself only against an
+animating held monster (noisy: it still attacks); hunters pushing each other, monsters pushing each other, Palicoes.
 
 Start in an area (2026-11-18, debug, runtime/hle/quickhunt.c): MHGU_START_AREA=<n> starts every hunt in area n of its map, by replacing the area the random start picked (town +0xc9, copied to sGameControl +0x49 by the town's move 0x8bdfd0 when departing) for low rank's camp too. With MHGU_QUICKHUNT=<quest>, straight from start-up into that area, e.g. MHGU_QUICKHUNT=204 MHGU_START_AREA=8 (Harvest Tour: Arctic Ridge). Checked on that: the game's pick was area 0, the hunter arrived on the snowfield of area 8 ("hunter in area 8" in the camera trace). An area number the map doesn't have is not checked. Not a teleport: it only acts when departing.
 
@@ -2143,6 +2177,27 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   Host tests pass. Not checked: a real controller, aiming / walking while aimed, the Prowler, the D-pad camera of the
   Control Types that have one (the same handler), Android.
 
+## NEON two-register misc group: interpreter, JIT and lifter (2026-12-12)
+
+- A Forge plugin built with plain clang `-O2 -mcpu=cortex-a57` stopped the port at a Hunter Art (exit 20: `interp:
+  unsupported neon 2misc (f3f90460 ...)`): clang's auto-vectorizer made `VCGT.F32 q8, q8, #0` out of a loop over 32
+  floats. The decoder (interp.c, and the same in tools/neon.py) read the A = 01 operation from bits 10:7, which hold
+  the F (float) bit too, so every float compare with zero, VABS.F32 and VNEG.F32 fell through to "unsupported". The
+  group's gate also took bits 11:8 = 10xx, which is VTBL / VTBX: a 4-register VTBL failed to lift (the sdk's
+  0x2658778) and a shorter one would have run as a 2misc op; VQMOVN ran as VMOVN (no saturation).
+- The group now lives in runtime/neon.c `neon_2misc` (the interpreter's two_misc calls it, so the JIT does too) with
+  what was missing: VPADDL / VPADAL, VCLS / VCLZ, VQABS / VQNEG, VSWP, VQMOVN / VQMOVUN, VSHLL #size, VCVT f16 <-> f32,
+  and ARMv8 VRINTN / X / A / Z / M / P and VCVTA / N / P / M. The lifter keeps its inline forms and calls neon_2misc for
+  the rest. Still unsupported: SHA1H / SHA1SU1 / SHA256SU0, VRECPE / VRSQRTE on integers, half-precision lanes.
+- make gen changes two sdk functions (0x2658778's VTBL, 0x27225a0's VCGE.F32 #0, both rt_udf before); main is
+  unchanged. A release needs make gen.
+- Checked: tools/test_lift.py `--neon-misc` (new: every 2misc encoding Capstone accepts, in place and between
+  registers, plus VTBL / VTBX of each length, on a fixed state of special floats and 8 random ones, against Unicorn):
+  374 words, 0 failing as lifted C, --interp, --interp-ops and --jit. The usual 6000-instruction runs on main and sdk
+  (lifted, --interp-ops, --jit): 0 failing. test_harness.c had lost two stubs and the interpreter modes jit_mem.c
+  (interp.c holds the JIT now); both fixed. Not checked: the plugin itself rebuilt with vectorization, AArch64 JIT
+  (it calls the same C), a phone.
+
 ## Next steps
 1. Modding tools: decode resident.arc tables (weapon00..14 Base/Level data: record layouts derivable from the game
    code that reads them), monster files per `arc/enemy/emXXX_YY.arc` (`attackdata`, `bodydata`, `dtbase`,
@@ -2355,7 +2410,7 @@ start zeroed (a plugin with an initialized one would see zeros; none of the inst
 relocation type this port doesn't know, or a damaged NRO, is skipped with a "[loader]" line (the imports nothing
 provides are named there too; MOD0, the dynamic section, DT_STRTAB / DT_STRSZ, symbol names and DT_HASH are bounds
 checked). Hook creation fails cleanly (no original, a log line) when the trampoline region is full, the tables are
-(1024 function hooks, 1024 trampolines, 1024 kept entry words, 512 interpreted functions), the next function starts
+(2048 function hooks, 2048 trampolines, 2048 kept entry words, 1024 interpreted functions), the next function starts
 under two words after an entry hook, or an inside-hook's function cannot run in the interpreter (the two words are
 put back); hooks may target a plugin's own code; Thumb targets are refused (the interpreter is ARM only; Forge hooks
 Thumb code too).
