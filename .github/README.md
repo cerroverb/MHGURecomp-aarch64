@@ -4,7 +4,7 @@ This is a fork of [morerokk/MHGURecomp](https://github.com/morerokk/MHGURecomp),
 Generations Ultimate, that builds and releases it for **64-bit ARM Linux (aarch64)**: handhelds such as the AYN Odin 3,
 AYN Thor or Retroid Pocket 6 running Armada Linux or Rocknix, ARM laptops and boards.
 
-Maintainers wanted: [MAINTAINING.md](MAINTAINING.md) explains how this fork's automatic builds work and how to run them without their current maintainer.
+Maintainers wanted. [MAINTAINING.md](MAINTAINING.md) explains how this fork's automatic builds work and how to run them without their current maintainer.
 
 It is the same game, the same features and the same settings as upstream. Only what ARM needs is added, and every
 upstream release is merged in, built and released here automatically within the hour.
