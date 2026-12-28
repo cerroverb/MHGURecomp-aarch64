@@ -41,7 +41,7 @@ graphics API are reimplemented on Windows, Linux and Android, with Vulkan for re
 
 | Area | What you get |
 | --- | --- |
-| **Graphics** | Resolution, render resolution (supersampling), MSAA, FXAA, FSR 3.1 upscaling, HDR output, VSync, longer draw distance |
+| **Graphics** | Resolution, render resolution (supersampling), MSAA, FXAA, FSR 3.1 upscaling, frame generation, HDR output, VSync, longer draw distance |
 | **Screens** | Any widescreen aspect ratio (16:10, 16:9 or anything wider), with HUD adjustment options for ultrawide |
 | **Frame rate** | Framerates anywhere between 30-240 fps, with fixes for bugs that GU normally has on emulators at high frame rates |
 | **Controls** | Almost any controller is supported (SDL), as well as native keyboard+mouse support. |
@@ -292,8 +292,11 @@ Every setting is also in `mhgurecomp.ini`, with a comment above each one that ex
 - `[Anti-aliasing]`: `MSAA` (Off / 2x / 4x / 8x), `FXAA` (On / Off), `FXAAMode` (Original / 3_11: FXAA 3.11 in
   place of GU's FXAA, sharper textures; default Original)
 - `[Upscaler]`: `FSR` (Off / On, default Off), `Method` (FSR3 / SGSR2, default FSR3), `FSRQuality` (NativeAA /
-  Quality / Balanced / Performance / UltraPerformance), `Sharpness`. The upscaler replaces MSAA and FXAA while it
-  is on. SGSR 2 is Qualcomm's mobile upscaler for Adreno GPUs. Details: `docs/FSR-PORT.md`, `docs/SGSR2-PORT.md`
+  Quality / Balanced / Performance / UltraPerformance), `Sharpness`, `FrameGeneration` (Off / Light / FSR, default Off: one
+  generated frame between each two of the game's; needs FSR and HDR off. `Light` is very cheap, for slower graphics
+  cards; `FSR` is AMD's FSR 3.1 frame generation, cleaner, costlier, and needs Vulkan 1.2 and a GPU with the needed
+  features, else the log says so). The upscaler replaces MSAA and
+  FXAA while it is on. SGSR 2 is Qualcomm's mobile upscaler for Adreno GPUs. Details: `docs/FSR-PORT.md`, `docs/SGSR2-PORT.md`
 - `[Graphics]`: `DrawDistance` (how far away people in the villages and the Hubs are still drawn: 1 = the game's,
   2 = twice as far, 0.5 = half, 0 = no limit; up to 10)
 - `[HDR]`: `HDR` (Off / On, default Off: native HDR10 or scRGB output on an HDR display, a port of the RenoDX HDR mod
@@ -446,7 +449,8 @@ To install a mod, put the mod folder in `mods\`. Remove the folder to uninstall 
   Insert, or the key set as **Forge menu** in Controls, Keybinds (`[Controls] ForgeMenuKey`; Numpad 0 with Num Lock
   off counts as Insert; Forge's own `config.ini`, if a mod includes Forge's files, can still set `[log] level`),
   or, with a controller alone, with **Open the Forge menu** at the bottom of the settings' Mods tab;
-  use the mouse, keyboard or controller in it. On a controller, the button that cancels in the game's menus (when
+  use the mouse, keyboard or controller in it. If it is too small to read, **Forge menu scale** in the same place makes it
+  larger (`[Application] ForgeMenuScale`, 50 to 300 percent). On a controller, the button that cancels in the game's menus (when
   nothing in the Forge window is left to cancel) or Start + Back closes it. While it is open the game gets no controller input. Window positions
   are kept in `forge_imgui.ini`.
 - For mod makers: besides Forge's API, the port gives mods the mouse: `forge_input_getMouse` (the pointer on the

@@ -22,6 +22,7 @@ struct Module;
 
 void mods_make_dir(void);  // creates an empty mods/ (standalone: shows players where mods go)
 int mods_romfs_layers(const char **out, int max);  // host folders to layer over the RomFS, in order
+const char *mods_layer_mod(int i);  // the mod (its folder's name) of the i-th of those
 int mods_loaded(const char **out, int max);  // the mods running (folder names, load order): how many, up to max given
 void mods_patch_module(struct Module *m, const uint8_t build_id[32]);  // exefs patches for a loaded module
 void mods_patch_code(void);  // then the patches of main's and sdk's code: once the dispatch tables are set up
@@ -51,6 +52,7 @@ void pushstep_init(void);  // body pushes between hunters and monsters on the 30
 void inflate_init(void);  // zlib's inflate_fast as host code: archives decompress faster (runtime/hle/inflate.c)
 void walkcycle_init(void);  // [Graphics] FixWalkCycle: the village walk's lurch evened out as it loads (runtime/hle/walkcycle.c)
 void fastload_init(void);  // shorter transitions when not in a network session (runtime/hle/fastload.c)
+void partmodel_init(void);  // files that fail to load tried again, a hunter's missing armour loaded again (runtime/hle/partmodel.c)
 void limiter_init(void);  // the engine's frame limiter sleeps instead of reading the clock in a loop (runtime/hle/limiter.c)
 void movelog_init(void);  // (debug) MHGU_LOG_MOVES: the player's command table changes (runtime/hle/movelog.c)
 void quickhunt_init(void);  // (debug) MHGU_QUICKHUNT: start-up straight into a quest (runtime/hle/quickhunt.c)
@@ -59,6 +61,7 @@ void netrate_init(void);  // (debug) MHGU_NETRATE: network sends against the fra
 void netrate_udp(uint32_t len);
 void kotrace_init(void);  // (debug) MHGU_KOTRACE: large monster KO (stun) events (runtime/hle/kotrace.c)
 void dummy_set(float dist_cm, float turn_degrees);  // (debug) the control file's "dummy <cm> <degrees>"
+void dummy_set_id(int id);  // (debug) the control file's "dummyid <n>": which large monster
 void hitsync_init(void);  // multiplayer: hits as the hunter who made them saw them (runtime/net/hitsync.c)
 void partsync_init(void);  // multiplayer: part breaks reach the other games at once (runtime/net/partsync.c)
 void emsync_init(void);  // multiplayer: small monster sync's flood cap (runtime/net/emsync.c)

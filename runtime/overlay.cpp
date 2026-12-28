@@ -77,6 +77,8 @@ extern "C" volatile uint64_t g_present_count;  // (runtime/rt.h: frames the game
 
 extern "C" {
 void vk_lock(void);
+void vk_queue_lock(void);
+void vk_queue_unlock(void);
 void vk_unlock(void);
 SDL_Window *ui_window(void);
 bool shader_prewarm_progress(uint64_t *done, uint64_t *total);  // (runtime/nvn/vulkan/exec.c)
@@ -1382,6 +1384,45 @@ static float frame_setup(ImGuiIO &io, uint32_t w, uint32_t h, uint64_t now) {
     return scale;
 }
 
+// The Forge window at [Application] ForgeMenuScale (k: 1 = 100%): the style's sizes and its fonts, for the window, the
+// plugins' settings in it and the popups they open. Not for the rest of the frame: the settings menu has a scale of its
+// own, and what plugins draw over the game (forge_onImGuiFreeRender) is placed to the game's picture. FontScaleDpi
+// rather than a pushed font size, so that a plugin's own PushFont sizes grow too.
+struct ForgeStyle { ImGuiStyle before, scaled; };
+static void forge_scale_begin(ForgeStyle &f, float k) {
+    ImGuiStyle &style = ImGui::GetStyle();
+    f.before = style;
+    style.ScaleAllSizes(k);
+    style.FontScaleDpi *= k;
+    ImGui::UpdateCurrentFontSize(0.0f);
+    f.scaled = style;
+}
+// Back to the sizes before, but for what a plugin has changed in the style itself meanwhile (igGetStyle), which stays
+static void forge_scale_end(const ForgeStyle &f) {
+    static_assert(sizeof(ImGuiStyle) % 4 == 0, "the style is compared in words");
+    char *now = (char *)&ImGui::GetStyle();
+    const char *before = (const char *)&f.before, *scaled = (const char *)&f.scaled;
+    for (size_t i = 0; i < sizeof(ImGuiStyle); i += 4)
+        if (!memcmp(now + i, scaled + i, 4)) memcpy(now + i, before + i, 4);
+    ImGui::UpdateCurrentFontSize(0.0f);
+}
+
+// The Forge window's size follows the scale when it changes, within the screen. The size wanted is kept beside the one
+// that fitted, so that a scale tried and taken back gives the window its size back.
+static float g_forge_k;  // the scale the window's size is for (0: no frame yet)
+static void forge_window_rescale(float k) {  // (in the window)
+    static ImVec2 wanted, given;
+    if (k == g_forge_k) return;
+    ImGuiWindow *w = ImGui::GetCurrentWindow();
+    ImVec2 from = w->SizeFull.x == given.x && w->SizeFull.y == given.y ? wanted : w->SizeFull;
+    ImVec2 screen = ImGui::GetIO().DisplaySize;
+    wanted = ImVec2(from.x * k / g_forge_k, from.y * k / g_forge_k);
+    given.x = (float)(int)(std::min(wanted.x, std::max(screen.x - w->Pos.x, screen.x * 0.5f)) + 0.5f);
+    given.y = (float)(int)(std::min(wanted.y, std::max(screen.y - w->Pos.y, screen.y * 0.5f)) + 0.5f);
+    ImGui::SetWindowSize(given);
+    g_forge_k = k;
+}
+
 static void snap_clear(void) {
     for (ImDrawList *l : g_snap.CmdLists) IM_DELETE(l);
     g_snap.CmdLists.resize(0);
@@ -1487,6 +1528,7 @@ void overlay_frame(void *cpu) {
     language_font_merge(settings_panel_language());  // (the menu's language as picked, before Save too)
     float scale = frame_setup(io, w, h, now);
     apply_input(io);
+    if (!g_forge_k) g_forge_k = settings_panel_forge_scale() / 100.0f;
 
     if (!g_plugins_init) {  // (Forge: right after its context is made)
         g_plugins_init = true;
@@ -1515,9 +1557,15 @@ void overlay_frame(void *cpu) {
     if (g_forge_open) {
         bool keep = true;
         if (forge_idle && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) keep = false;
+        float k = settings_panel_forge_scale() / 100.0f;
+        ForgeStyle normal;
+        if (k != 1) forge_scale_begin(normal, k);
         ImGui::SetNextWindowPos(ImVec2(40 * scale, 40 * scale), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize(ImVec2(420 * scale, 360 * scale), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("forge", &keep)) {
+        ImGui::SetNextWindowSize(ImVec2(std::min(420 * scale * g_forge_k, w - 80 * scale),
+                                        std::min(360 * scale * g_forge_k, h - 80 * scale)), ImGuiCond_FirstUseEver);
+        bool shown = ImGui::Begin("forge", &keep);
+        forge_window_rescale(k);
+        if (shown) {
             if (ImGui::CollapsingHeader("About Forge")) {
                 ImGui::Text("Version: %s", FORGE_VERSION_STRING);
                 ImGui::SeparatorText("Developers");
@@ -1539,6 +1587,7 @@ void overlay_frame(void *cpu) {
             if (ImGui::CollapsingHeader("Plugin UI")) forge_imgui_run(cpu, FORGE_IMGUI_RENDER);
         }
         ImGui::End();
+        if (k != 1) forge_scale_end(normal);
         if (!keep) set_open(false);
     }
     forge_imgui_run(cpu, FORGE_IMGUI_FREE_RENDER);
@@ -1559,7 +1608,9 @@ void overlay_frame(void *cpu) {
                 bool create = tex->Status == ImTextureStatus_WantCreate;
                 tex_update_rect_clamp(tex);
                 vk_lock();
+                vk_queue_lock();
                 ImGui_ImplVulkan_UpdateTexture(tex);
+                vk_queue_unlock();
                 if (create && tex->TexID == ImTextureID_Invalid) tex_failed |= tex_create_failed(tex);
                 vk_unlock();
             }
@@ -1656,7 +1707,9 @@ static void loading_frame(VkCommandBuffer cb, const OverlayTarget *t) {
             if (tex->Status != ImTextureStatus_OK) {
                 bool create = tex->Status == ImTextureStatus_WantCreate;
                 tex_update_rect_clamp(tex);
+                vk_queue_lock();
                 ImGui_ImplVulkan_UpdateTexture(tex);
+                vk_queue_unlock();
                 if (create && tex->TexID == ImTextureID_Invalid && tex_create_failed(tex)) return;
             }
     ImGui_ImplVulkan_RenderDrawData(dd, cb);

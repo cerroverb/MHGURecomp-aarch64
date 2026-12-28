@@ -24,6 +24,7 @@
 #endif
 
 #include "../../kernel.h"
+#include "framegen.h"
 #include "fsr.h"
 #include "hdr.h"
 #include "shaders.h"
@@ -278,7 +279,10 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal) {
         vk_lost_report("device lost (a test)");
         FATAL("device loss made up by MHGU_GPU_LOST_TEST\n");
     }
-    VK_CHECK(vkQueueSubmit(g_vk.queue, 1, &si, fence));
+    vk_queue_lock();
+    VkResult sr = vkQueueSubmit(g_vk.queue, 1, &si, fence);
+    vk_queue_unlock();
+    VK_CHECK(sr);
     if (g_vk_steps) vk_steps_sent_(submit_seq + 1);
     gp_submission(signal ? 5 : 4);
     if (g_vk.fences) {
@@ -357,35 +361,78 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout) {
     }
 }
 
-// ================================================================== transient memory ring
+// ================================================================== transient memory rings
 // 32 MB host-visible chunks; a chunk is reused once every submission that allocated from it has completed.
+// Two rings. RING_DRAW: what draws read in place (vertices, indices, uniforms), in video memory the CPU can write where
+// there is any: the GPU reads it faster (4K on an RTX 5070 Ti: 1.05 ms a frame, 1.14 from system RAM). RING_STAGING:
+// what is only copied into images and buffers (1 MB of textures a frame), in system RAM.
+// Issue #608: on an RTX 3050 Laptop (driver 546.30) parts of such video memory chunks take 15 - 24 ms per MB to write
+// instead of 0.2 - 0.4, a hitch each time the ring came round to them. So the draw ring's chunks have their write speed
+// measured, and the ring moves to system RAM for good when one has slow parts.
+// MHGU_RING_HOST=1: the draw ring in system RAM from the start; 0: never measured or moved.
 #define CHUNK_SIZE (32ull << 20)
-typedef struct { VkBuffer buf; VmaAllocation mem; uint8_t *ptr; uint64_t size, used, seq; } Chunk;
-static Chunk *chunks;
-static int nchunks, active = -1;
+enum { RING_DRAW, RING_STAGING, RINGS };
+typedef struct { VkBuffer buf; VmaAllocation mem; uint8_t *ptr; uint64_t size, used, seq; int checks; } Chunk;
+static struct { Chunk *chunks; int n, active; } rings[RINGS] = {{.active = -1}, {.active = -1}};
+static int ring_host = -1;  // the draw ring: 1 in system RAM, 0 in video memory (where the CPU can write it)
+static bool ring_measured = true;
 
-static int new_chunk(uint64_t size) {
-    chunks = realloc(chunks, (nchunks + 1) * sizeof *chunks);
-    Chunk *c = &chunks[nchunks];
+static int new_chunk(int r, uint64_t size) {
+    if (ring_host < 0) {
+        const char *v = getenv("MHGU_RING_HOST");
+        ring_host = v && atoi(v) != 0;
+        ring_measured = !v;
+    }
+    rings[r].chunks = realloc(rings[r].chunks, (rings[r].n + 1) * sizeof(Chunk));
+    Chunk *c = &rings[r].chunks[rings[r].n];
     memset(c, 0, sizeof *c);
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
-                             .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                                      VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
-    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO,
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+    if (r == RING_DRAW)
+        bi.usage |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VmaAllocationCreateInfo ai = {.usage = r == RING_STAGING || ring_host ? VMA_MEMORY_USAGE_AUTO_PREFER_HOST : VMA_MEMORY_USAGE_AUTO,
                                   .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
     VmaAllocationInfo info;
     VK_CHECK(vmaCreateBuffer(g_vk.vma, &bi, &ai, &c->buf, &c->mem, &info));
     c->ptr = info.pMappedData;
     c->size = size;
-    return nchunks++;
+    // (measured when new and at its first two reuses: a driver may only move it to video memory once the GPU uses it)
+    VkMemoryPropertyFlags mf;
+    vmaGetMemoryTypeProperties(g_vk.vma, info.memoryType, &mf);
+    if (r == RING_DRAW && ring_measured && !ring_host && (mf & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+        g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+        c->checks = 3;
+    return rings[r].n++;
 }
 
-VkSpan vk_transient(uint64_t size, uint64_t align) {
+// Whether parts of an idle chunk are slow to write: 16 KB at each MB, below 300 MB/s three times in a row (a slow part
+// does ~65, the slowest links in use over 1000), at two places (the slow parts are MBs long). Overwrites the chunk.
+#define SLOW_PROBE 16384
+#define SLOW_NS (SLOW_PROBE * 10ull / 3)
+static bool chunk_slow(Chunk *c) {
+    static const uint8_t src[SLOW_PROBE];
+    int slow = 0;
+    for (uint64_t off = 0; off + SLOW_PROBE <= c->size; off += 1 << 20) {
+        uint64_t best = ~0ull;
+        for (int k = 0; k < 3 && best > SLOW_NS; k++) {
+            uint64_t t = plat_now_ns();
+            memcpy(c->ptr + off, src, SLOW_PROBE);
+            t = plat_now_ns() - t;
+            if (t < best) best = t;
+        }
+        if (best <= SLOW_NS || ++slow < 2) continue;
+        LOG("[vk] video memory is slow to write here (%.0f MB/s, %llu MB into a chunk): vertices and uniforms go in system RAM\n",
+            SLOW_PROBE * 1e3 / best, (unsigned long long)(off >> 20));
+        return true;
+    }
+    return false;
+}
+
+static VkSpan ring_alloc(int r, uint64_t size, uint64_t align) {
     if (align < 16) align = 16;
     uint64_t pending = vk_pending_seq();
-    if (active >= 0) {
-        Chunk *c = &chunks[active];
+    if (rings[r].active >= 0) {
+        Chunk *c = &rings[r].chunks[rings[r].active];
         uint64_t off = (c->used + align - 1) & ~(align - 1);
         if (off + size <= c->size) {
             c->used = off + size;
@@ -395,13 +442,33 @@ VkSpan vk_transient(uint64_t size, uint64_t align) {
     }
     uint64_t done = vk_completed_seq();
     int pick = -1;
-    for (int i = 0; i < nchunks; i++)
-        if (i != active && chunks[i].seq <= done && chunks[i].size >= size) { pick = i; break; }
-    if (pick < 0) pick = new_chunk(size > CHUNK_SIZE ? size : CHUNK_SIZE);
-    active = pick;
-    chunks[pick].used = size;
-    chunks[pick].seq = pending;
-    return (VkSpan){chunks[pick].buf, 0, chunks[pick].ptr};
+    for (int i = 0; i < rings[r].n; i++)
+        if (i != rings[r].active && rings[r].chunks[i].seq <= done && rings[r].chunks[i].size >= size) { pick = i; break; }
+    uint64_t fresh = size > CHUNK_SIZE ? size : CHUNK_SIZE;
+    if (pick < 0) pick = new_chunk(r, fresh);
+    if (rings[r].chunks[pick].checks) {
+        rings[r].chunks[pick].checks--;
+        if (chunk_slow(&rings[r].chunks[pick])) {  // every chunk goes once the work that may read it has completed
+            for (int i = 0; i < rings[r].n; i++) vk_defer_buffer(rings[r].chunks[i].buf, rings[r].chunks[i].mem);
+            rings[r].n = 0;
+            ring_host = 1;
+            pick = new_chunk(r, fresh);
+        }
+    }
+    Chunk *c = &rings[r].chunks[pick];
+    rings[r].active = pick;
+    c->used = size;
+    c->seq = pending;
+    return (VkSpan){c->buf, 0, c->ptr};
+}
+
+VkSpan vk_transient(uint64_t size, uint64_t align) { return ring_alloc(RING_DRAW, size, align); }
+VkSpan vk_staging(uint64_t size, uint64_t align) { return ring_alloc(RING_STAGING, size, align); }
+
+VkSpan vk_staging_copy(const void *data, uint64_t size, uint64_t align) {
+    VkSpan s = vk_staging(size ? size : 16, align);
+    if (size) memcpy(s.ptr, data, size);
+    return s;
 }
 
 VkSpan vk_transient_copy(const void *data, uint64_t size, uint64_t align) {
@@ -599,7 +666,7 @@ static bool vcache(uint64_t addr, uint64_t size, VkBuffer *buf) {
         if (n < 0) since = 0;  // (scattered: the whole range)
         else {
             for (int k = 0; k < n; k++) {
-                VkSpan s = vk_transient_copy((uint8_t *)G2H((uint32_t)addr) + rg[k].dstOffset, rg[k].size, 16);
+                VkSpan s = vk_staging_copy((uint8_t *)G2H((uint32_t)addr) + rg[k].dstOffset, rg[k].size, 16);
                 rg[k].srcOffset = s.off;
                 vkCmdCopyBuffer(vk_upload_cmd(), s.buf, e->buf, 1, &rg[k]);
                 stat_copy_bytes += rg[k].size;
@@ -608,7 +675,7 @@ static bool vcache(uint64_t addr, uint64_t size, VkBuffer *buf) {
         }
     }
     if (copy && !since) {
-        VkSpan s = vk_transient_copy(G2H((uint32_t)addr), size, 16);
+        VkSpan s = vk_staging_copy(G2H((uint32_t)addr), size, 16);
         VkBufferCopy rg = {s.off, 0, size};
         vkCmdCopyBuffer(vk_upload_cmd(), s.buf, e->buf, 1, &rg);
         stat_copy_bytes += size;
@@ -985,6 +1052,7 @@ static bool ui_frontend_pass;  // this pass draws a front-end screen (Main Menu,
 static uint64_t ui_frontend_frame = UINT64_MAX;
 static bool ui_stamp_pass;  // this pass draws the Quest Complete stamp (its borders, layer 97 at x 640, y 53 / 687, came first)
 static bool ui_results_pass, ui_results_last;  // this pass / the last pass with HUD in it draws the quest results screen
+static uint64_t ui_clock_frame = UINT64_MAX;  // the frame (g_present_count) that last drew the quest clock: a quest's HUD
 static bool ui_meownster_pass;  // this pass draws the Meownster Hunters return screen (its map frame, layer 105, came first)
 volatile int g_hudtrace_active;  // (debug) MHGU_CONTROL "hudtrace": log every HUD quad of the next frame and its anchor (device.c)
 
@@ -1028,10 +1096,15 @@ static void ui_group_remember(int v) {
     int i = (int)(ui_nknown++ % UI_KNOWN);
     ui_group_known[i].z = ui_group.z, ui_group_known[i].x = ui_group.x0, ui_group_known[i].y = ui_group.y0, ui_group_known[i].v = v;
 }
+static bool ui_quest_hud(void) { return ui_clock_frame + 1 >= g_present_count; }  // (the quest clock is on screen)
 // The anchor the group's pieces so far get: their own when they agree, else one from where the group sits (-1: agree)
 static int ui_group_vanchor(void) {
     bool agree = true;
     for (int i = 1; i < ui_group.n; i++) agree &= ui_group.p[i].vanchor == ui_group.p[0].vanchor;
+    // A quest's HUD: layer 100 goes Bottom but for the target cam and the menus, which is wrong for a panel wholly in the
+    // top third (a mod's Melody Effects list under the health bar, y 43..106, issue 577). It only went Top while the
+    // target cam shared its group: with the Start menu open, which hides that, it dropped 80 at 16:10.
+    if (agree && ui_group.p[0].vanchor == 2 && ui_group.ymax < 240.0f && ui_quest_hud()) return 0;
     if (agree) return -1;
     float above = ui_group.ymin, below = 720.0f - ui_group.ymax;  // (piece centres: the edges and corners lie on the frame)
     return above < 0.5f * below ? 0 : below < 0.5f * above ? 2 : 1;
@@ -1046,16 +1119,75 @@ static int ui_float_cmp(const void *a, const void *b) {
     float x = *(const float *)a, y = *(const float *)b;
     return (x > y) - (x < y);
 }
+// The window frames in the group: the game draws each as nine pieces in a row, body, left and right side, top and bottom,
+// the four corners (placed by their centres, so the sides' places are its outline), then what is in the window.
+#define UI_WINDOWS 16
+typedef struct { int first; float x0, x1, y0, y1; } UiWindow;
+static int ui_group_windows(int n, UiWindow *w) {
+    int nw = 0;
+    for (int i = 0; i + 8 < n && nw < UI_WINDOWS; i++) {
+#define PX(k) ui_group.p[i + (k)].pos_x
+#define PY(k) ui_group.p[i + (k)].pos_y
+        float x0 = PX(1), x1 = PX(2), y0 = PY(3), y1 = PY(4);
+        if (x0 >= x1 || y0 >= y1 || PY(1) != PY(0) || PY(2) != PY(0) || PX(3) != PX(0) || PX(4) != PX(0)) continue;
+        if (fabsf(x0 + x1 - 2.0f * PX(0)) > 3.0f || PX(5) != x0 || PY(5) != y0 || PX(6) != x1 || PY(6) != y0 ||
+            PX(7) != x0 || PY(7) != y1 || PX(8) != x1 || PY(8) != y1)
+            continue;
+#undef PX
+#undef PY
+        w[nw++] = (UiWindow){i, x0, x1, y0, y1};
+        i += 8;
+    }
+    return nw;
+}
+static bool ui_in_window(const UiWindow *w, float x, float y, float margin) {
+    return x >= w->x0 - margin && x <= w->x1 + margin && y >= w->y0 - margin && y <= w->y1 + margin;
+}
+// The side of each piece (side[]) when the group has windows in both halves of the canvas: every window by its own place.
+// As one group they went by the whole of it, and a window coming or going in between moved the others: the Trader's inbox
+// (870..1254) and the menus on the left (25..471) went to their sides, until the cursor was on an item and its details
+// (488..828) closed the gap; then all of it was one centred picture. Not when a frame reaches around both halves' windows
+// (panels inside one big window). False: the group isn't such a one.
+static bool ui_group_hwindows(int n, uint8_t *side) {
+    UiWindow w[UI_WINDOWS];
+    int nw = ui_group_windows(n, w), hs[UI_WINDOWS];
+    float lx0 = INFINITY, rx1 = -INFINITY;
+    for (int k = 0; k < nw; k++) {
+        if (w[k].x1 <= 640.0f) lx0 = fminf(lx0, w[k].x0);
+        if (w[k].x0 >= 640.0f) rx1 = fmaxf(rx1, w[k].x1);
+        hs[k] = ui_group_hside(w[k].x0, w[k].x1);
+    }
+    if (lx0 == INFINITY || rx1 == -INFINITY) return false;
+    for (int k = 0; k < nw; k++)
+        if (w[k].x0 <= lx0 && w[k].x1 >= rx1) return false;
+    for (int i = 0, cur = -1; i < n; i++) {
+        float x = ui_group.p[i].pos_x, y = ui_group.p[i].pos_y;
+        if (cur + 1 < nw && w[cur + 1].first == i) cur++;
+        // the window it was drawn after, if in it; else the last drawn one it is in; else that window again when it is
+        // beside it (the inbox's cart tabs, x 838, left of its frame); else by its own place
+        int k = cur >= 0 && ui_in_window(&w[cur], x, y, 4.0f) ? cur : -1;
+        for (int j = nw - 1; k < 0 && j >= 0; j--)
+            if (ui_in_window(&w[j], x, y, 4.0f)) k = j;
+        if (k < 0 && cur >= 0 && ui_in_window(&w[cur], x, y, 60.0f)) k = cur;
+        side[i] = (uint8_t)(k >= 0 ? hs[k] : ui_group_hside(x, x));
+    }
+    if (g_hudtrace_active)
+        for (int k = 0; k < nw; k++)
+            LOG("[hud] window z %.1f: x %.1f..%.1f, y %.1f..%.1f -> %c\n", ui_group.z, w[k].x0, w[k].x1, w[k].y0, w[k].y1, "LRC"[hs[k]]);
+    return true;
+}
 static void ui_group_hend(int n) {
+    static uint8_t side[UI_GROUP_MAX];
     float x0 = ui_group.xmin, x1 = ui_group.xmax, cut = INFINITY, asp = g_render_aspect;
     int h = ui_group_hside(x0, x1), h2 = h;
+    bool by_window = x0 < 640.0f && x1 > 640.0f && ui_group_hwindows(n, side);
     // Across the middle, not centred, with nothing of it over a quarter of the canvas: two things side by side on one
     // row (the smithy's title at the top left and its page counter at the top right), each placed by its own side.
     // Centred too when the empty quarter is the middle and each side is a window of its own (wider than 160): Set
     // Decorations' details window (x 26..402) and Equipment Box (870..1254) mirror about x 640 and went Centre as one
     // dialog, but on an empty slot the box is drawn alone and went Right: it jumped sideways with Edges / 21:9. (A
     // frame drawn as its corners only has nothing between its sides either, but no width on each side.)
-    if (x0 < 640.0f && x1 > 640.0f) {
+    if (!by_window && x0 < 640.0f && x1 > 640.0f) {
         static float xs[UI_GROUP_MAX];
         for (int i = 0; i < n; i++) xs[i] = ui_group.p[i].pos_x;
         qsort(xs, (size_t)n, sizeof xs[0], ui_float_cmp);
@@ -1070,12 +1202,13 @@ static void ui_group_hend(int n) {
     float left = 640.0f * (1.0f - anchor / asp);
     for (int i = 0; i < n; i++) {
         float x = ui_group.p[i].pos_x;
-        int a = x < cut ? h : h2;
+        int a = by_window ? side[i] : x < cut ? h : h2;
         ui_group.p[i].m[12] = a == 0 ? left + x * s : a == 1 ? 1280.0f - left - (1280.0f - x) * s : 640.0f + (x - 640.0f) * s;
         if (ui_nrecent - ui_group.p[i].recent <= UI_RECENT) ui_recent[ui_group.p[i].recent % UI_RECENT].hanchor = (uint8_t)a;
     }
     if (g_hudtrace_active)
-        LOG("[hud] group z %.1f: %d pieces, x %.1f..%.1f -> %c%c (cut %.1f)\n", ui_group.z, n, x0, x1, "LRC"[h], "LRC"[h2], cut);
+        LOG("[hud] group z %.1f: %d pieces, x %.1f..%.1f -> %c%c (cut %.1f)%s\n", ui_group.z, n, x0, x1, "LRC"[h], "LRC"[h2], cut,
+            by_window ? " by window" : "");
 }
 static void ui_group_end(void) {
     int n = ui_group.n;
@@ -3064,6 +3197,13 @@ typedef struct {
     uint8_t sample_shading;  // (MSAA) every sample shaded (exec.c pass_models)
 } PipeKey;
 
+// A blend that mixes with what is there, on some target: not just enabled (ONE, ZERO, add replaces).
+static bool really_blends(const PipeKey *k) {
+    for (int i = 0; i < 8; i++)
+        if ((k->blend_on >> i & 1) && !(k->blend[i][1] == 2 && k->blend[i][2] == 1 && k->blend[i][5] <= 1)) return true;
+    return false;
+}
+
 #ifdef MHGU_DUAL_SCREEN
 // A bottom piece's outline on the 1280x720 canvas: its vertices (attribute 0, the position: 2 or more 32-bit floats)
 // through its model matrix, the first 64 at most. All zero when the position isn't a float pair or more.
@@ -3096,23 +3236,48 @@ typedef struct Pipe {
     uint64_t t_req;
     struct Pipe *next;  // (Prog.prewarm)
 } Pipe;
-#define PIPE_TAB 8192
-static struct { uint64_t key; Pipe *pipe; } pipe_tab[PIPE_TAB];
+// Every pipeline of this run by its state's hash (render thread only). Open addressing, twice as big whenever half of
+// it is used: each MSAA setting has pipelines of its own for most of the scene's draws (2300 at 4x alone after some
+// weeks of play) and cache/pipelines.bin brings all of them back at every start, so no fixed size is enough. It was
+// 8192 slots once: with those taken, every draw needing another pipeline was skipped, after a restart too (#617).
+typedef struct { uint64_t key; Pipe *pipe; } PipeEnt;
+static PipeEnt *pipe_tab;
+static uint32_t pipe_cap, pipe_n;  // (pipe_cap: a power of two)
+
+static PipeEnt *pipe_find(PipeEnt *tab, uint32_t cap, uint64_t key) {  // key's entry, or the empty one for it
+    uint32_t i = (uint32_t)(key ^ (key >> 29)) & (cap - 1);
+    while (tab[i].key && tab[i].key != key) i = (i + 1) & (cap - 1);
+    return &tab[i];
+}
+
+static bool pipe_tab_grow(void) {
+    uint32_t cap = pipe_cap ? pipe_cap * 2 : 16384;
+    PipeEnt *t = calloc(cap, sizeof *t);
+    if (!t) return false;
+    for (uint32_t i = 0; i < pipe_cap; i++)
+        if (pipe_tab[i].key) *pipe_find(t, cap, pipe_tab[i].key) = pipe_tab[i];
+    free(pipe_tab);
+    pipe_tab = t;
+    pipe_cap = cap;
+    return true;
+}
 
 static Pipe *pipe_slot(const PipeKey *k, bool *created) {
+    *created = false;
     uint64_t ph = hash_words(0xcbf29ce484222325ull, k, sizeof *k);
     if (!ph) ph = 1;
-    uint32_t pslot = (uint32_t)(ph ^ (ph >> 29)) & (PIPE_TAB - 1);
-    for (int n = 0; pipe_tab[pslot].key && pipe_tab[pslot].key != ph; n++, pslot = (pslot + 1) & (PIPE_TAB - 1))
-        if (n == PIPE_TAB) return NULL;
-    *created = !pipe_tab[pslot].pipe;
-    if (*created) {
+    // (out of memory: the old table serves on while it has an empty entry left, which ends pipe_find's search)
+    if (pipe_n >= pipe_cap / 2 && !pipe_tab_grow() && pipe_n + 1 >= pipe_cap) return NULL;
+    PipeEnt *e = pipe_find(pipe_tab, pipe_cap, ph);
+    if (!e->key) {
         Pipe *pp = calloc(1, sizeof *pp);
+        if (!pp) return NULL;
         pp->k = *k;
-        pipe_tab[pslot].key = ph;
-        pipe_tab[pslot].pipe = pp;
+        *e = (PipeEnt){ph, pp};
+        pipe_n++;
+        *created = true;
     }
-    return pipe_tab[pslot].pipe;
+    return e->pipe;
 }
 
 // ---- pipeline cache (with the program cache): cache/pipelines.bin records each pipeline's state, its program by
@@ -3159,12 +3324,16 @@ static void pipecache_init(const CacheHeader *hdr) {
             plist_export_add(*c, &r);
             r.k.prog = *c;
             r.k.rp = vk_render_pass(r.color, r.k.ncolor, r.depth, r.k.samples);
-            bool created;
-            Pipe *pp = pipe_slot(&r.k, &created);
-            if (!pp || !created) continue;
-            pp->next = (*c)->prewarm;
-            (*c)->prewarm = pp;
-            n++;
+            // (FG: a blended 3D draw asks for the same pipeline without depth writes, draw(): both are made ready)
+            for (int v = 0; v < (g_fg_on && r.k.depth_write && really_blends(&r.k) ? 2 : 1); v++) {
+                if (v) r.k.depth_write = false;
+                bool created;
+                Pipe *pp = pipe_slot(&r.k, &created);
+                if (!pp || !created) continue;
+                pp->next = (*c)->prewarm;
+                (*c)->prewarm = pp;
+                n++;
+            }
         }
         if (cache_readonly) { fclose(f); f = NULL; }  // (progcache_open: another game writes it)
         else {
@@ -3185,7 +3354,7 @@ static void pipecache_init(const CacheHeader *hdr) {
     if (n) LOG("[vk] pipeline cache: %d pipelines to build\n", n);
 }
 
-static void pipecache_store(const Pipe *pp) {
+static void pipecache_store(const Pipe *pp, uint8_t game_depth_write) {
     if (!pipecache_f || !pp->k.prog->ck) return;
     PipeRec r;
     memset(&r, 0, sizeof r);
@@ -3196,6 +3365,7 @@ static void pipecache_store(const Pipe *pp) {
     r.depth = pass_depth;
     r.k = pp->k;
     r.k.prog = NULL;
+    r.k.depth_write = game_depth_write;
     r.k.rp = VK_NULL_HANDLE;
     fwrite(&r, sizeof r, 1, pipecache_f);
     fflush(pipecache_f);
@@ -3253,9 +3423,10 @@ static void plist_seen(const uint64_t code[2], const uint64_t cmax[2], const uin
 }
 
 // (render thread) r's pipeline for program p with these colour formats, built once p is (as pipelines.bin's)
-static int plist_attach_as(Prog *p, const ListRec *r, const VkFormat color[8]) {
+static int plist_attach_one(Prog *p, const ListRec *r, const VkFormat color[8], bool no_depth_write) {
     PipeKey k = r->k;
     k.prog = p;
+    if (no_depth_write) k.depth_write = false;
     for (int i = 0; i < 32; i++)
         if (k.attr_mask & (1u << i)) k.attr_fmt[i] = vertex_format_supported(k.attr_fmt[i]);
     VkFormat depth = r->depth;
@@ -3271,6 +3442,12 @@ static int plist_attach_as(Prog *p, const ListRec *r, const VkFormat color[8]) {
     if (s == 1) run_job(build_pipeline, pp);
     else if (s == 2) set_state(&pp->state, 2, 0);
     return 1;
+}
+
+static int plist_attach_as(Prog *p, const ListRec *r, const VkFormat color[8]) {
+    int n = plist_attach_one(p, r, color, false);
+    if (g_fg_on && r->k.depth_write && really_blends(&r->k)) n += plist_attach_one(p, r, color, true);  // (FG, draw())
+    return n;
 }
 
 // HDR (hdr.c): the pipelines it draws instead of the game's own. A record marked PL_HDR is one of them (a post-chain
@@ -3770,6 +3947,9 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                     // everything after them center-anchored, so the HUD jumped down)
                     unsigned row = fabsf(pos_y - 168.0f) < 0.3f ? 1u : fabsf(pos_y - 433.0f) < 0.3f ? 2u
                                  : fabsf(pos_y - 570.0f) < 0.3f ? 4u : 0u;
+                    // The first strip of a pass starts left of the screen (it covers its left edge), which no reticle does: one
+                    // passing through one of those heights was taken for a strip, and jumped sideways for that frame.
+                    if (!ui_loading_rows && pos_x > 0.0f) row = 0;
                     loading_strip = row != 0;
                     // The loading screen once the backdrop has shown two of its rows: a reticle or lock-on marker passing
                     // through one of those heights mid-hunt made the pass a loading screen, and the HUD drawn after it for
@@ -3864,6 +4044,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                     } else if (fabsf(pos_z - 103.0f) < 0.5f) {
                         // 103.0: In-hunt Status HUD & Item Selector
                         // Status HUD (Clock, HP bar, Stamina, gauges, palico status: y < 500) -> Left anchor
+                        if (pos_x < 60.0f && pos_y < 70.0f) ui_clock_frame = g_present_count;  // (drawn before the bars of 101)
                         // Item Selector wheel (y >= 500) -> Right anchor
                         // The bowgun's ammo list (held L) stands over the item bar, x 970..1242, y 360..568: by height it was
                         // split at 500, its upper rows Left / Top, a gap in the middle. So the right side (x >= 900) is the item
@@ -3882,6 +4063,13 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                         // 105.0: Minimap & Target Cam
                         anchor = ANCHOR_RIGHT;
                         vanchor = V_TOP;
+                    } else if (fabsf(pos_z - 101.0f) < 0.5f && ui_quest_hud() && pos_x > 480.0f &&
+                               pos_x < 800.0f && pos_y > 480.0f && pos_y < 540.0f) {
+                        // 101.0 in a quest: the mounting, pinned and fishing bars (hud10_other_g.gui; pieces x 518..774,
+                        // y 512..520), each one picture over the middle. The fallback sent the end cap and the monster's
+                        // head (x >= 650) Right, away from the bar with Edges / 21:9.
+                        anchor = ANCHOR_CENTER;
+                        vanchor = V_BOTTOM;
                     } else {
                         // General fallback for other layers
                         if (pos_x <= 430.0f) anchor = ANCHOR_LEFT;
@@ -3914,11 +4102,14 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                     // frame's lower edge slid away from it. All of it but the header and prompts (below y 600) goes top.
                     if (fabsf(pos_z - 105.0f) < 0.5f && pos_x == 215.0f && pos_y == 0.0f) ui_meownster_pass = true;
                     if (ui_meownster_pass && pos_z > 97.5f && pos_z < 105.5f) vanchor = pos_y > 600.0f ? V_BOTTOM : V_TOP;
-                    // Layer 110 outside the loading screen (the bowgun's reticle, lock-on markers) marks points of the 3D
-                    // picture, which at 16:10 (Vert+: 16:9's width, more height about the centre) is the 16:9 one scaled
-                    // about the centre: so are they, or they leave the point they mark (the fallback's thirds moved one at
-                    // y 150 to 135 instead of 171).
-                    if (fabsf(pos_z - 110.0f) < 0.5f && !ui_loading_pass) vanchor = V_CENTER;
+                    // Layer 110 outside the loading screen (the bowgun's and boomerang's reticle, lock-on markers) marks points
+                    // of the 3D picture. The game projects them with the camera it draws with, which has the picture's shape
+                    // (config.c camera_aspect, camera_fovy), so they are already where they belong on the stretched canvas:
+                    // turning at one rate, the reticle was 79.5 / 60.4 / 40.5 off the centre at 1.81 / 2.39 / 3.56 : 1, 16:9's
+                    // offset times 16:9 / shape; at 16:10 its height the same way (50.2 for 55.8). Not moved, only its shape
+                    // is kept. (By place it jumped between the Left / Centre / Right anchors as it crossed x 430 and 650.)
+                    bool marker_3d = fabsf(pos_z - 110.0f) < 0.5f && !ui_loading_pass && !loading_strip;
+                    if (marker_3d) anchor = ANCHOR_CENTER, vanchor = V_CENTER;
                     // A model preview's window (layer 100: its frame, placed by a corner just outside the box, and the
                     // prompts just under it) goes as the preview does: the Palico Scout's frame went Top with the target
                     // cam's rule and its "Rotate" Bottom, below the frame; the Smithy's and the Poogie costume's go Top
@@ -3947,10 +4138,11 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                     if (vanchor == V_TOP) new_pos_y = pos_y * sy;
                     else if (vanchor == V_BOTTOM) new_pos_y = 720.0f - (720.0f - pos_y) * sy;
                     else new_pos_y = 360.0f + (pos_y - 360.0f) * sy;
+                    if (marker_3d) new_pos_x = pos_x, new_pos_y = pos_y;
                     // One anchor per window (ui_group_end), on a picture narrower than 16:9. Not for the hunt's status HUD
                     // and item bar (103), the minimap (105), the loading screen, or the bars that belong to an edge (a
                     // cinematic's at y 0 / 720, the Quest Complete border sliding in from y 739).
-                    grouped = sy < 1.0f && !(ui_loading_pass && pos_z >= 94.0f && pos_z < 109.5f) && fabsf(pos_z - 103.0f) >= 0.5f &&
+                    grouped = sy < 1.0f && !marker_3d && !(ui_loading_pass && pos_z >= 94.0f && pos_z < 109.5f) && fabsf(pos_z - 103.0f) >= 0.5f &&
                               fabsf(pos_z - 105.0f) >= 0.5f && pos_y >= 10.0f && pos_y <= 712.0f;
                     // Wider than 16:9 one anchor per window sideways, for the menus (97, the text over them 98) and the
                     // windows and prompts of 100. By its own place a piece went left of x 430 and right of it (all of 100
@@ -4642,12 +4834,18 @@ static void draw(CmdRec *r, bool indexed) {
             k.sten_ops[f][3] = (uint8_t)compare_fn(f ? st.ds[4] >> 4 : st.ds[4] & 0xF);
         }
     }
+    // FG: a blended draw into the 3D scene writes no depth while frames are generated (a faded object near the camera
+    // or a glow card that does is a solid wall to them, and what moves behind it breaks up). Menus, the HUD and draws
+    // with blending on that only replace (ONE, ZERO) are left alone. Part of the key; the HUD detection above (fd)
+    // keeps seeing the game's own state.
+    bool game_depth_write = k.depth_write;
+    if (g_fg_on && k.depth_write && really_blends(&k) && vk_fsr_scene_depth(st.rt.depth)) k.depth_write = false;
     bool created;
     Pipe *pp = pipe_slot(&k, &created);
     if (!pp) { stat_skipped++; return; }
     if (created) {
         pp->t_req = plat_now_ns();
-        pipecache_store(pp);
+        pipecache_store(pp, game_depth_write);  // (the game's own state, whatever FG made of it)
         run_job(build_pipeline, pp);
     }
     // A movie frame is the whole picture: skipped, the screen showed the pass's black clear for a few frames at the
@@ -4886,7 +5084,9 @@ static void draw(CmdRec *r, bool indexed) {
     }
     if (mf_tex) models_fxaa_note();
 #ifdef MHGU_DUAL_SCREEN
-    if (ui_bottom >= 0 && !k.stencil_test) {
+    // (a stencil test that always passes hides nothing: rendering at 960x540, FSR Performance at 1080p too, the game
+    // leaves one on for its whole HUD, which then stayed on the main screen)
+    if (ui_bottom >= 0 && (!k.stencil_test || st.ds[4] == 0x88)) {
         BottomDraw bd = {.group = ui_bottom, .pipe = pp->pipe, .layout = pr->layout, .sets = {sets[0], sets[1]},
                          .indexed = use_index, .ib = ib.buf, .io = ib.off, .it = itype_vk, .count = use_index ? icount : count,
                          .inst = inst, .first = first, .base_inst = base_inst, .base_vertex = base_vertex};
@@ -4908,7 +5108,7 @@ static void draw(CmdRec *r, bool indexed) {
     if (g_vk_steps) vk_step_draw_(pr->chash, use_index ? icount : count, inst);
     if (!use_index) vkCmdDraw(cb, count, inst, first, base_inst);
     else vkCmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst);
-    if (k.depth_write) grass_shadow_drawn(r, indexed, prog_fs_hash(pr));  // (tall grass: its main pass, grass_depth_laid)
+    if (game_depth_write) grass_shadow_drawn(r, indexed, prog_fs_hash(pr));  // (tall grass: its main pass, grass_depth_laid)
     stat_draws++;
     if (g_fsr_objvel && pr->fsrcap && (k.depth_write || (k.depth_test && pr->vi->cbuf_dynamic)) && inst == 1 && pass_samples == 1) {
         // FSR object motion: the same draw again through the capture variant of its vertex shader (rasterizer
@@ -4933,6 +5133,14 @@ static void draw(CmdRec *r, bool indexed) {
             if (!use_index) vkCmdDraw(cb, count, 1, first, base_inst);
             else vkCmdDrawIndexed(cb, icount, 1, 0, base_vertex, base_inst);
         }
+    }
+    // FG: the game's final draw (its picture to the window texture) once more, from and into the pictures without the
+    // HUD (fsr.c): the same shader and constants (brightness, gamma), so the two differ only by the HUD
+    if (g_fg_on && vk_fsr_replay_begin(&fd)) {
+        st.rt_dirty = true;
+        draw(r, indexed);
+        vk_fsr_replay_end();
+        st.rt_dirty = true;
     }
 }
 
@@ -5013,7 +5221,7 @@ static void copy_buffer_to_texture(uint64_t src, const TexRef *dst) {
     vk_full_barrier(cb);
     bool decode = vk_tex_decoded(b);  // (blocks the GPU can't read: decoded texels, the region's size)
     uint64_t out_row = decode ? (uint64_t)rg[3] * vk_tex_texel_size(b) : (uint64_t)wb * out_bpb;
-    VkSpan s = vk_transient(out_row * (decode ? (uint32_t)rg[4] : hb) * nz, 16);
+    VkSpan s = vk_staging(out_row * (decode ? (uint32_t)rg[4] : hb) * nz, 16);
     uint8_t *blocks = decode ? malloc((uint64_t)wb * fi->bpb * hb) : NULL;
     for (uint32_t z = 0; z < nz; z++) {
         if (decode) {

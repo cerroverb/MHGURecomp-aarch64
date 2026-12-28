@@ -70,6 +70,7 @@ typedef struct {
     volatile uint32_t msaa;    // samples for the 3D scene's passes (settings MSAA, as far as the GPU allows): 1 = off
     uint32_t msaa_counts;      // the sample counts MSAA can use (bits 2, 4, 8)
     bool fsr_fp16, fsr_storage_wo_format;  // FSR (fsr.c): shaderFloat16 / shaderStorageImageWriteWithoutFormat enabled
+    bool fg_features;  // FG (framegen.c): everything its shaders declare is enabled
     // window
     VkSurfaceKHR surface;
     VkSwapchainKHR swapchain;
@@ -96,6 +97,10 @@ VkCommandBuffer vk_upload_cmd(void);  // upload command buffer of the pending su
 uint64_t vk_pending_seq(void);        // number the pending submission will get
 uint64_t vk_completed_seq(void);
 void vk_wait_seq(uint64_t seq);
+// (FG: the pacer presents without the Vulkan lock) around every use of g_vk.queue (device.c)
+void vk_queue_lock(void);
+void vk_queue_unlock(void);
+bool vk_present_is_fifo(void);  // (device.c) the swapchain shows every picture presented
 void vk_full_barrier(VkCommandBuffer cb);
 void vk_end_pass(void);
 
@@ -132,6 +137,8 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal);  // submit (with bin
 typedef struct { VkBuffer buf; uint64_t off; void *ptr; } VkSpan;
 VkSpan vk_transient(uint64_t size, uint64_t align);
 VkSpan vk_transient_copy(const void *data, uint64_t size, uint64_t align);
+VkSpan vk_staging(uint64_t size, uint64_t align);  // the same, only for the GPU to copy from (vkCmdCopyBuffer...)
+VkSpan vk_staging_copy(const void *data, uint64_t size, uint64_t align);
 VkSpan vk_readback(uint64_t size);  // host-cached GPU -> CPU staging (read right after the copy completes)
 VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout);
 

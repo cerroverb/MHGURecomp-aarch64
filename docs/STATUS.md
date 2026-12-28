@@ -279,6 +279,9 @@ ryuldn and test_jit/test_lift tests.
 - Android: env.txt takes only a list of switches (android.c env_allowed), not MHGU_GAME_LIB, and the debug command
   file is off there; a custom Vulkan driver is the app's own choice, kept in its private preferences with the file's
   SHA-256 (docs/CUSTOM-DRIVERS.md: players re-pick once); a game import refuses a document name with `/` or `..`.
+  0.23.3 to 0.24.0 turned every imported driver down ("isn't in .../files/drivers/", #601): vk_driver.c compared SDL's
+  resolved folder (/data/data/<package>) as text with Java's /data/user/0/<package>, a link to it. Both are resolved
+  first now (driver_path_inside, driver_recovery.c; make test-driver-recovery).
 - Files: forge_imgui.ini is read by the overlay itself and only [Window]/[Table] sections in range reach ImGui; mod
   and plugin fonts are checked (sizes, tables) before ImGui, and stb_truetype reads a CFF (.otf) font only within its
   CFF table (imstb_truetype.h "MHGU": the table's length instead of 512 MB, damaged INDEXes and dicts give empty
@@ -296,6 +299,15 @@ ryuldn and test_jit/test_lift tests.
   own mhgurecomp.ini, which Better Monster Information reads for its settings and 0.23.3 had refused), an unknown texture id draws nothing; Forge's thread
   blocks kept on the host; inflate's state checked first (its first version refused a real stream: wnext is unset while
   there is no window, seen at the title).
+  A plugin's change to a read-only ImGui field is logged once per field ("a plugin changed ImTextureData at +79..."),
+  not for ImGuiIO and the like. ImTextureData.WantDestroyNextFrame is writable again (2026-12-23) in a texture the plugin
+  made (OWN_WRITABLE, tools/imgui_thunks.py): Better Monster Information retires each part diagram with it before
+  loading the next, and without it ImGui's SetStatus(Destroyed) asked for the texture again, so every diagram after the
+  first stayed "..." (#583, 0.23.3 to 0.23.5). A font atlas's textures keep it read-only: ImGui would free one in use.
+- Not from that review, though reported with it (#582): Armor Fusion wants the game's own first instruction at 0x75bac0,
+  which Wishlist and Skill Simulator hook, and GU Reward Box at main+0x56e808, which Better Skillinfo hooks. Both refuse
+  the same way on 0.23.2. Reward Box starts when it loads before Better Skillinfo; Armor Fusion hooks after every
+  plugin's start, so no load order helps.
 Not done (decisions): the friend secret sent in plain to the hub server, passcodes enforced by the joiner only, direct
 UDP's address exchange on by default, mod/cheat lists shared without a setting, NVN host pointers in guest memory (a
 handle table), the remaining imgui_internal thunks, hardening flags and release builds without the debug switches,
@@ -547,6 +559,40 @@ start (0x5ba8fc, hooked as a test) changed nothing. villagehub.c now marks a lis
 as stale, and ui_update makes it again, as a switch does, the first time the counter's rank or star menu is up: 69 ms
 once. The reload log prints the number listed. Tested (same save, Pub): Village list, departure on quest 702, abandon,
 back to the counter: 402 listed, star rows there, names in Chinese.
+
+Quests leaked at each switch (2026-12-26, #573): the list job (0x5b7cf8) frees the list's array, not the quests in it. The
+game releases those itself when an area is left (0x5b651c, the loop at 0x5b65bc) and runs the job once per area load, so
+every L / R switch left each listed quest loaded for good: 8 resources a quest (questData and its text in 7 languages). The
+resource manager's table of loaded files (manager +0x4034) has 3072 buckets of 5, and an insert that finds no room
+(0xdcb658) is dropped without a word: the file loads, but no lookup finds it, so a hunter has no body or can't move. It
+takes a long list: Definitive Edition has 1106 Hub and 547 Village quests. Seen: 15355 of 15360 in use as the armour lookups
+failed. reload_list now releases the old list first, as the game does. 5 switches, then quest 1080: 15201 in use and no
+hunter before, 3571 after, as without a switch.
+
+At the switch the menu was also gone for a frame: the counter's guide check (0x982e70) skips the state's step in the frame
+the guide's preset (+0x243c) changes, and state 0 has its own (2). ui_update now sets it along with the state. And with the
+Target panel open (+0x2438) state 0 never ran, so L / R there locked the counter up: they are ignored until it is closed.
+
+And the game stood still for a switch (0.18-0.21 s, Definitive Edition): the hook waited for the list job, which has its own
+thread. Now ui_update lets the game go on and leaves the menu alone until the job is done. Two things were left in the frame
+of the change: building the categories (0x5ba8fc) looks each listed quest up from the list's start (20 of 38 ms, now from
+the last one found), and the Hub's rank menu asks 240 quests' unlock scripts (0x5b2174, 0.2 ms each: 45 ms). Other menus of
+the game open a cache for those (0x5d8028 / 0x5d806c, 1024 answers), the quest counter doesn't; it isn't used here either, as
+the list job's thread asks scripts too: villagehub.c keeps the answers itself, from the counter's opening on. The longest
+frame is now 12 ms to the Village list and 27 ms to the Hub's (12 of it 0x723da4, asked for each quest).
+
+The wait ends after 5 s (2026-12-26): a quest whose file fails to load (a damaged or badly modded one) never gets its loaded
+bit, so the list job never ends, and the counter was locked up for good. The menu then goes on with the list as it is; L / R
+are ignored while that job runs, as starting it again (0x5b7fd8) waits for the old one to end and hung the game. If the job
+was only slow, the menu is made again when it is done. Tested with 16 zero bytes as questData_0000101.ext, and with a job
+held up for 8 s.
+
+Definitive Edition's Village quests missing after an area load (2026-12-26): with the Village list still selected, the
+counter's first opening listed 481 quests instead of 547, until L / R was pressed twice. The mod unlocks a quest of its own
+when its star's category holds an unlocked one of the game's, and the categories were still those of the area load's short
+list, which has few of the game's (above: their unlock script isn't ready then). reload_list now empties them first
+(0x5ba8fc with the list released, 0.2 ms). The mod asks for them on the list job's thread, where category_get changed the
+area type for the whole game: it no longer does there.
 
 Maps (2026-11-05): a Village quest's supply box has one Map (0x6b3), a Hub quest's four. Started from the Hub or
 Pub (hpscale's test, `hpscale_village_from_hub`), it gets 3 more in the box's last empty slots. Supply data: the
@@ -1301,7 +1347,9 @@ Lag compensation in crossplay, with the emulators' Forge plugin (2026-11-10, bra
 
 Lag compensation: hits from another quest in the same hub (2026-11-19). Reported against 0.17.7 as monsters "spamming one attack" in single player, and gone with LagCompensation off. The messages go to everyone in the hub (F_AUX, relayed by the host), not only to those in the quest, and a hunter keeps its hub slot in any quest. A report was matched only by monster network id, which is 0 for the first large monster of any quest, and by slot. So an owner alone in its own quest applied the reports of a hunter in another quest (one who doesn't run that quest's monster) to its own monster: damage, part damage on that monster's part numbers, KO and statuses, and the flinch with the other map's hit direction and position. Aggro for that slot stayed 0 (the game seems to drop aggro for a hunter not in the quest). Measured with three instances in one hub (testsave/lagcomp_test/three.sh, leak3.sh): host and joiner share the host's quest with the dummy held for the joiner, who swings; join2 posts its own quest and departs alone. Before: the joiner sent 70 reports, the host applied 70, and join2 applied 37 to its own monster, its HP falling. In a quest, sPlayer's slots (+0x1c) hold only that quest's hunters (join2: only slot 2; host and joiner: 0 and 1), so the owner now applies a report only from a slot that has a hunter in its quest (in_quest in hitsync.c), and drops the others (logged with MHGU_LOG_HITSYNC=1). Each game's own Hellos needed no change: an owner ignores only its copies of hunters in its quest, and a hunter's slot is unique in the hub. The emulators' Forge plugin (lagcomp-forge, outside this repo) has the same receive code and needs the same check. An A/B with the monster action trace (Hub 3 star Glavenus, free monster, HP topped up, 100 ms added each way, the joiner swinging, 20 min per arm, about 450 actions each) found no attack repeating with the setting on or off in a shared quest.
 
-Lag compensation: whose reports to use (2026-11-30). Reports are the hunter's own game's word, so with them a +attack cheat code counts on the owner (it didn't in the original game, where the owner works out damage from its copy and its own data), and so does a mod's weapon the owner doesn't have. The owner now stops using one hunter's reports for the rest of the quest, and counts that hunter's copy's hits as the original game does, when (hitsync.c trust_*; the log says which, always): the hunter's weapon class has no hunter here (equipcheck_class now remembers the class it stood a Great Sword in for at quest load, as equipcheck_swap did in the Hub), or its weapon isn't in this game's data (0x33c208 lookup; id 0 = the game swapped it for an empty one), or its style has no player/quest/w<class>_m<style>.arc here; or two weapon actions within a minute that this game has nothing for; or after 20 reports paired with the copy's hit on the same monster within 1.5 s, the reports add up to more than 1.3 times the copy's (unpaired hits, lag, don't count either way). Actions: netPlAction's apply (0x3ff308, outer hook) sets the copy's action through "do"; group 0x10 runs the weapon's switch on +0x250a (0x4b8178: below 800 vtable +0x324, else +0x7cc), whose default case ends the action (0x482f7c -> vtable +0x2f4). An action counts only if it is past the switch's last case or on a default case, this game's own hunter hasn't run it, and the copy then left it at once with no new action arriving: nothing is a fixed list, so a mod here that adds cases, runs the action some other way (the copy keeps it going 300 ms+) or hooks the switch (not judged then; a mod's class switch in its subsdk isn't read either) makes it known. The original switches (14 classes): from 0 to 18 default cases each, e.g. the Long Sword 0-153 with 35, 36 empty, the Charge Blade 0-169 with 12 empty. Tested with two instances (scratch-trust: full.sh / moves.sh, from testsave/lagcomp_test; MHGU_LOG_TRUST=1 logs each copy action's verdict and the switches read, MHGU_HITSYNC_FAKE_X=<n> makes a game's reports n times the damage): plain hunt, 10 reports paired 10 against 10, every action known, nothing cut; joiner forced into 0010:300 twice (plact): cut on the second, its later reports not applied, the copy's hits counted; FAKE_X=2: cut at 20 pairs (40 against 20); Magnet Spike beta75 joiner, unmodded host: cut on class 5, 0 of 8 reports applied; Magnet Spike on both games: 8 of 8 applied, 8 against 8. Real mods (scratch-trust/modmoves.sh: the joiner plays MOVES; testsave/save_0's hunter is a Long Sword): Wilds Long Sword v0.353 (Forge plugin + w07.arc) sends weapon actions 240 and 241 (the switch ends at 153): an unmodded host ended both and cut it off; with Wilds on the host too, its Long Sword vtable entry points into the plugin (not judged), 10 of 10 reports applied. Frontier Style's Extreme Long Sword (mhgu-sdk.nro + long_sword_extreme.nro; on through its save mhgu-sdk-<slot>.json, `"weapons"` = a style id per weapon class, 12 at index 7) sends 0010:32800, 32846, 32853, 32854: an unmodded host ended them and cut it off (the copy stands still there); with Frontier on the host too, the switch is still the original one (no case) but the copy kept each running, so nothing counted and 3 of 3 reports applied. Not tested: a style the host lacks (the lookup's found path ran on every action), OKTONFAS (class 6 turned into a Tonfa), 3-4 players, real lag (the pairing window and the 1.3 margin need a real session's MHGU_LOG_HITSYNC=1 pairs). The emulators' Forge plugin (lagcomp-forge, outside this repo) got the same checks 2026-12-01, tested in two recomp instances with the built-in off and a renamed test build (all of the above, Magnet Spike via the Great Sword stand-in); it also now hooks late, because the Wilds Long Sword plugin turns itself off when main+0x170968 is already hooked at its start, and accepts a function another plugin hooked first (Frontier's SDK hooks 0x3ff308). Details in its NOTES.md.
+Lag compensation: whose reports to use (2026-11-30). Reports are the hunter's own game's word, so with them a +attack cheat code counts on the owner (it didn't in the original game, where the owner works out damage from its copy and its own data), and so does a mod's weapon the owner doesn't have. The owner now stops using one hunter's reports for the rest of the quest, and counts that hunter's copy's hits as the original game does, when (hitsync.c trust_*; the log says which, always): the hunter's weapon class has no hunter here (equipcheck_class now remembers the class it stood a Great Sword in for at quest load, as equipcheck_swap did in the Hub), or its weapon isn't in this game's data (0x33c208 lookup; id 0 = the game swapped it for an empty one), or its style has no player/quest/w<class>_m<style>.arc here; or two weapon actions within a minute that this game has nothing for; or after 20 reports paired with the copy's hit on the same monster within 1.5 s, the reports add up to more than 1.3 times the copy's (unpaired hits, lag, don't count either way; since 2026-12-23 only pairs on the same part count, and 3/4 of them must each be over 1.3: issue 591, the next entry). Actions: netPlAction's apply (0x3ff308, outer hook) sets the copy's action through "do"; group 0x10 runs the weapon's switch on +0x250a (0x4b8178: below 800 vtable +0x324, else +0x7cc), whose default case ends the action (0x482f7c -> vtable +0x2f4). An action counts only if it is past the switch's last case or on a default case, this game's own hunter hasn't run it, and the copy then left it at once with no new action arriving: nothing is a fixed list, so a mod here that adds cases, runs the action some other way (the copy keeps it going 300 ms+) or hooks the switch (not judged then; a mod's class switch in its subsdk isn't read either) makes it known. The original switches (14 classes): from 0 to 18 default cases each, e.g. the Long Sword 0-153 with 35, 36 empty, the Charge Blade 0-169 with 12 empty. Tested with two instances (scratch-trust: full.sh / moves.sh, from testsave/lagcomp_test; MHGU_LOG_TRUST=1 logs each copy action's verdict and the switches read, MHGU_HITSYNC_FAKE_X=<n> makes a game's reports n times the damage): plain hunt, 10 reports paired 10 against 10, every action known, nothing cut; joiner forced into 0010:300 twice (plact): cut on the second, its later reports not applied, the copy's hits counted; FAKE_X=2: cut at 20 pairs (40 against 20); Magnet Spike beta75 joiner, unmodded host: cut on class 5, 0 of 8 reports applied; Magnet Spike on both games: 8 of 8 applied, 8 against 8. Real mods (scratch-trust/modmoves.sh: the joiner plays MOVES; testsave/save_0's hunter is a Long Sword): Wilds Long Sword v0.353 (Forge plugin + w07.arc) sends weapon actions 240 and 241 (the switch ends at 153): an unmodded host ended both and cut it off; with Wilds on the host too, its Long Sword vtable entry points into the plugin (not judged), 10 of 10 reports applied. Frontier Style's Extreme Long Sword (mhgu-sdk.nro + long_sword_extreme.nro; on through its save mhgu-sdk-<slot>.json, `"weapons"` = a style id per weapon class, 12 at index 7) sends 0010:32800, 32846, 32853, 32854: an unmodded host ended them and cut it off (the copy stands still there); with Frontier on the host too, the switch is still the original one (no case) but the copy kept each running, so nothing counted and 3 of 3 reports applied. Not tested: a style the host lacks (the lookup's found path ran on every action), OKTONFAS (class 6 turned into a Tonfa), 3-4 players, real lag (the pairing window and the 1.3 margin need a real session's MHGU_LOG_HITSYNC=1 pairs). The emulators' Forge plugin (lagcomp-forge, outside this repo) got the same checks 2026-12-01, tested in two recomp instances with the built-in off and a renamed test build (all of the above, Magnet Spike via the Great Sword stand-in); it also now hooks late, because the Wilds Long Sword plugin turns itself off when main+0x170968 is already hooked at its start, and accepts a function another plugin hooked first (Frontier's SDK hooks 0x3ff308). Details in its NOTES.md.
+
+Lag compensation "only works on one monster of a multi-monster quest" (issue 591, 2026-12-23): not the monster but the damage check in the entry above. Network ids are 10 x wave + place (0x5a1a58; 0 and 1 for a pair, 10 / 11 / 30 / 40 seen in quest 10433), the same on every game, and the poster runs them all. Two instances: quest 10316 (Rathalos and Rathian at once) and 10433 (five monsters, 30 and 40 spawning after 10 and 11 died): every report on every id was applied, also with an earlier monster dead. The damage check: with lag the monster stands and turns differently on the two games, so one swing hits different parts, and a hunter who aims at weak spots reports more than its copy does without any cheat. After 20 pairs over 1.3 the owner stopped using that hunter's reports for the rest of the quest, so the next monsters had none. In a 20-minute log of blind swings with 100 ms of lag, 89% of the pairs differed, and resampled about 6% of hunts crossed 1.3 with no aiming at all. Now only pairs on the same part count (the largest of the report's 8 part damages; the message is unchanged), and 3/4 of the pairs must each be over 1.3 as well as the sum. Tested in 10316 with the host's monster turned away from the joiner (stands in for lag: 104 at the head against 31-48 elsewhere), 0 then 1: old check, 20 of 31 reports on monster 0 applied, then 0 of 6 on monster 1; new check, 25 of 25 and 6 of 6. MHGU_HITSYNC_FAKE_X=2 (a damage cheat) is still cut at 20 pairs. Not tested: a real session with lag and aiming, bows and bowguns. The emulators' Forge plugin (lagcomp-forge, outside this repo) got the same fix the same day. Debug aids: MHGU_DUMMY_ID=<id> and the control file's "dummyid <id>" (which large monster the dummy is), MHGU_DUMMY_REAL=1 (hits do their real damage). Rig: C:\MHGURecompile\scratch-i591 (repro.sh).
 
 Autokick (2026-12-09, [Multiplayer] AutokickCheaters, default Off, Network tab; hitsync.c decides, ldn.c kicks). A hub host with it on sends away a hunter caught with a gameplay mod it lacks, judged by the trust checks above (they now also run with lag compensation off while autokicking), but only on the sure signs: an unknown weapon class (TRUST_CLASS, split off TRUST_WEAPON), an unknown style, or two weapon actions with no case here. Never the damage check (real lag can trip it) nor an unknown weapon piece. It works whoever posted the quest. In the Hub the copies get no netPlAction, so there the class and style of sPlayer's slots are polled twice a second. The game's own Kick Players (Start Menu, Hub Settings, "Kick other players from your Hub. (Only Hosts can do this.)") only shows in the Hub; through Pia (0x1551ed0, the only caller) it ends in nn::ldn::Reject, which is the end the autokick uses too (reject_ip), so it works in a quest. Order: an F_AUX notice (magic 0xEB, kind 2) to that station, the link cut 1.5 s later (F_DESTROY, reason Rejected: the game shows 2618-6 "Connection lost"), then 5 minutes of refusals at the hello. The ban matches the account id, which the link Hello now carries after its old 52 bytes (older hosts read only those, and older joiners' 52 are still taken), or the MAC (random per ldn Initialize). A ban refusal is F_REFUSE + "KICK" + the seconds left, so 0.21.8+ joiners show why. Which station has the player slot: each station sends F_AUX 0xEB kind 1 with its slot every 2 s, and older builds' lag compensation Hello also counts. The host doesn't relay 0xEB. A slot nobody claims goes to the one station that claims none. Two claims, or several unknown stations: no kick (logged). After a kick the slot is left alone for 60 s, because the game keeps the gone hunter's copy there for 10-20 s. Crossplay hubs have no F_AUX: the kick works by elimination only (no notice), and a banned MAC is sent away again. Tested with two instances (scratch-trust: AUTOKICK=1, two.sh JBUILD/HBUILD pick a build per side): a Wilds Long Sword joiner got cut mid-quest on actions 240/241, with the notice received, reason 5 and the host still running; a Magnet Spike joiner was cut in the Hub 4 s after joining, and its rejoin was refused ("can join again in 191 s", the game showed "Unable to enter Hub."); a plain joiner went through the Hub, a quest and 16 swings without a kick; an old-build (master 2737d52) Wilds joiner joined the new host and was cut mid-quest (no notice there); a new joiner joined an old host and played normally. Not tested: crossplay, 3-4 players, the poster being kicked mid-quest (the host loses the monsters' owner), a relayed internet join, whether the overlay notice is easy to read (the rig's SDR screenshots are taken before the overlay).
 
@@ -1539,6 +1587,14 @@ it was recorded with for MSAA (Off) and anything else in PipeKey. Measured (R9, 
 what is left is the town's first frames while the prewarm still runs); the next start 6. Recording more:
 MHGU_PIPELIST_EXPORT=<file> writes pipelines.bin's records plus the loaded list's at the first draw, then copy it
 over extras/pipelines.list (MHGU_PIPELIST=<file>: read another list; MHGU_NO_PIPELIST=1: none).
+
+Scenery and models missing for good, with any MSAA setting (#617, 2026-12-26): fixed. The table of pipelines (exec.c
+pipe_tab) had 8192 slots and a draw whose pipeline found none was skipped without a word in the log. Each MSAA setting has
+its own pipelines for most of the scene (2300 at 4x in one player's cache), pipelines.bin brings all of them back at every
+start, and the shipped list comes on top: the reporter's log has 7241 + 951, exactly 8192, before the first frame. Restarting
+didn't help, deleting cache/ did until it filled up again. The table now doubles when half full. Reproduced with a forged
+pipelines.bin of 7241 records without any at 2x, Arctic Ridge at 2x: 22000 draws skipped every 2 s and a black scene, after a
+restart too; now none, and live switches between 2x, 8x, 4x and Off are right.
 
 ## Updater (2026-10-28)
 
@@ -2268,6 +2324,20 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   and the second moves the hunter; after a restart the first is "not the one chosen" and the second is matched again.
   Not tested: real controllers (serial / path keys), two game windows at once, unplugging the chosen one.
 
+## Forge menu scale: [Application] ForgeMenuScale (issue #607, 2026-12-26)
+
+- Report: the Forge menu is hard to read on a 4K screen, and Forge's config.ini had a font size. Not a scaling bug: the
+  overlay is 12 px at 720 lines and grows with the window (36 px at 2160), so it takes the same share of a 4K picture as
+  of a 1080p one. It was small everywhere, and only the settings menu had a scale (MenuScale). A mod's own
+  nativeNX/forge/config.ini [menu] font_size is still read, and still sizes every overlay text.
+- ForgeMenuScale, 50 to 300 percent (default 100), Forge menu scale in the settings' Mods tab, live as it is set. It scales
+  the Forge window alone: text, spacing, the plugins' settings in it, and the window's size (kept inside the screen).
+  overlay.cpp forge_scale_begin / _end swap the ImGui style around that window; what a plugin writes to the style meanwhile
+  stays. Not scaled: what plugins draw over the game (forge_onImGuiFreeRender, placed to the game's picture), and widths a
+  plugin gives in pixels.
+- Checked in hidden windows made 3840x2160 (SetWindowPos past the desktop's size): 100% is as before, 50 / 200 / 300 with
+  Damage Numbers' and Key Quest Markers' settings, and changed live from the Mods tab and back.
+
 ## Forge menu key: [Controls] ForgeMenuKey (issue #519, 2026-12-03)
 
 - Report: the Forge menu opened only on the Insert key's scancode; keyboards without an Insert key reach Insert as
@@ -2409,6 +2479,66 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   (interp.c holds the JIT now); both fixed. Not checked: the plugin itself rebuilt with vectorization, AArch64 JIT
   (it calls the same C), a phone.
 
+## NEON three registers of different lengths: interpreter, JIT and lifter (2026-12-23)
+
+- A Forge plugin whose loops clang had vectorized stopped the port (exit 20: `interp: unsupported neon 3diff (f2e001a2
+  ...)`, VADDW.S32 q8, q8, d18): the interpreter and the lifter had only VMLAL / VMLSL / VMULL of the group.
+- The whole group (ARM ARM A7.4.2) now lives in runtime/neon.c `neon_3diff`, called by the interpreter and so by both
+  JITs, which translate no NEON themselves: added VADDL / VADDW, VSUBL / VSUBW, V{R}ADDHN, V{R}SUBHN, VABAL, VABDL,
+  VQDMLAL / VQDMLSL / VQDMULL (FPSCR.QC) and VMULL.P8 / P64. UNDEFINED encodings (odd Q registers, U = 1 or 8-bit
+  VQDM*, U = 1 or 16-bit VMULL.P, operation 15) still stop the port. The lifter keeps the three it had inline (all the
+  game uses: 21 in sdk, none in main), calls neon_3diff for the rest and refuses the UNDEFINED ones too.
+- The generated code is unchanged (compared), but tools/neon.py is part of GEN_ID: a release wants make gen, and
+  neon_rt.h is part of GAMELIB_ID, so the game code library is rebuilt.
+- Checked: tools/test_lift.py `--neon-3diff` (new: every operation, U and size with 70 register sets: every overlap,
+  odd Q registers, both halves of the file; 6720 words, 4488 UNDEFINED), against Unicorn as lifted C, --interp,
+  --interp-ops and --jit: 0 failing. Unicorn runs VQDMULL with U = 1, which Capstone and Arm's encoding refuse; so does
+  the port. test_lift.py now compares FPSCR.QC in every mode. tools/test_jit.py `--neon 3diff`: JIT against interpreter
+  on x86-64 and AArch64 (qemu), 0 different and the same results on both. The usual runs on main and sdk: 0 failing.
+  Not checked: the plugin itself rebuilt with vectorization, a phone.
+
+## NEON same length, by scalar, shift by immediate: the rest of data processing (2026-12-23)
+
+- The same crash waited in the other groups: of 525 sampled forms the interpreter refused 225. They are now whole in
+  runtime/neon.c, `neon_3same`, `neon_scalar` and `neon_shift`, called by the interpreter (so the JITs) and by the lifter
+  for what it does not inline. Added: VFMA / VFMS, VMAXNM / VMINNM, VACGE / VACGT, VABA, VHSUB, VMUL.P8, 64-bit VQADD /
+  VQSUB, VQSHL / VRSHL / VQRSHL, VQDMULH / VQRDMULH, VQDML* / VQDMULL by scalar, VRSHR / VRSRA, VSRI / VSLI, VQSHL{U} by
+  immediate, VRSHRN, VQ{R}SHR{U}N, VCVT with fixed point.
+- Wrong before, not refused: VSHLL.U32 by 16..31 ran as VTBL (that check ignored bit 4; the lifter's too), VRECPS /
+  VRSQRTS of infinity and 0 gave NaN, not 2.0 / 1.5 (vfp.h, so the recompiled code's too), and the lifter's float VMLA /
+  VMLS didn't flush the product (results near the smallest float; two in the sdk). 64-bit lanes and 8-bit scalars that
+  are UNDEFINED ran; now refused.
+- Still refused: SHA1 / SHA256, VRECPE / VRSQRTE on integers, and what the Cortex-A57 has not (half-precision lanes,
+  VQRDMLAH / VQRDMLSH).
+- make gen: main is unchanged; three sdk files change (21 traps in rounding narrow shifts, the audio codec's by the look
+  of it, are now code). A release needs make gen.
+- Checked: tools/test_lift.py `--neon-3same` / `--neon-scalar` / `--neon-shift` (new: every encoding on a few register
+  sets, 23648 words, 12132 to be refused), against Unicorn as lifted C, --interp, --interp-ops and --jit, several seeds:
+  0 failing. tools/test_jit.py `--neon GROUP`: 0 different, same results on x86-64 and AArch64 (qemu). The usual runs on
+  main and sdk, `--neon-misc` and `--neon-3diff`: 0 failing.
+  Quest 101 plain and with the installed mods, about 50 s
+  each: nothing refused. Not checked: a plugin built with vectorization, a phone, AArch64 hardware.
+
+## Out of command memory: what the frame was drawing (issue #537, 2026-12-23)
+
+A frame that fills the game's 20 MB of command memory (cmdbuf.c: 8 MB of extra room, then FATAL) now logs what it was
+drawing, as the backtrace only ever shows the game's render thread replaying its draw queue (runtime/nvn/frame_report.c):
+    [nvn] that frame: 28.0 MB for 33346 draws. What it was drawing, the most first:
+    [nvn]    99.3%  33140 draws  model otomo\mod\ot132\o_helm132, of arc\otomo\mod\132\h.arc: from mod Some Mod
+- The frame's records are still in memory: each draw's bytes go to the model whose vertex buffer it uses, else to the
+  file of the texture bound first for it. The names come from the game's resource manager, the mods from the RomFS
+  (romfs_file_info: which overlays a file is from or was merged from).
+- Whose the archive is: a mod's (all of them, for a merged one), the game's own, or "another file, loaded by a plugin"
+  when its size isn't that of the file of its name (Skin Loader keeps its skins in the save folder). An archive nested
+  in another (map_com\m04 holds shell\st000) counts as that one.
+- When: before the FATAL's backtrace, and once a session for the first frame that needed the extra room, as its
+  recording ends (drawing that many can fail too: "descriptor pools exhausted" with 300000 draws).
+- Not told: who asked for the draws. A plugin that has the game draw one of its own models thousands of times shows up
+  as that model, from the game.
+- Tested on Windows (quest 205, one draw repeated by a test-only build): both cases, with no mods and with three
+  (one archive merged from two), a swapped and a nested archive by poking memory. Not tested: with Skin Loader itself,
+  a real runaway mod, Android / Linux in game (the arm64 objects compile).
+
 ## Mod lists: link protocol 5 (2026-12-13, uncommitted)
 
 Each game tells the others which mods and cheat codes it runs, so a later change can show them (nothing shows them
@@ -2508,11 +2638,17 @@ unchanged, so 5 plays with 4 and 3 as 4 did with 3 (a station says the host's ve
    (config.c camera_aspect: only a camera whose aspect is a preview box's the renderer drew), so the model is as big and
    as wide as at 16:9, and a prompt just under its box (the Palico Scout's "Rotate") goes with its frame; a preview window beside the menus (the Smithy's
    parchment, the Poogie costume's) goes Top with them, whichever is drawn first; layer 110 outside the loading screen
-   (the bowgun's reticle, lock-on markers) is not stretched and scales about the centre; the bowgun's ammo list (layer 103, right side below y 300; above it the HP and stamina bars' end pieces, at x 1062 when full) goes with the item
+   (the bowgun's reticle, lock-on markers) keeps its shape and the game's own place: the game projects it with the camera it draws with, already in the picture's shape, wider or taller (2026-12-24; by thirds of the canvas it jumped sideways on ultrawide); the bowgun's ammo list (layer 103, right side below y 300; above it the HP and stamina bars' end pieces, at x 1062 when full) goes with the item
    bar; a window's pieces up to 470 apart are one group (the Weapon Controls sheet's back parchment, 436 high), and a window stacked right on another of its layer
    that went the other way takes the pair's anchor with it (the chat log's "Chat" label over its box)
    (the Palico Scout's "Rotate" prompt); text of layer 94 drawn on a 97 window right after it, inside it, is part of
-   that window (the Hub Info's Canteen rows went Centre, out of their Top box at 16:10, 2026-11-24). MHGU_CONTROL `hudtrace` logs a frame's HUD quads and their anchors. Left: the HUD's layout elsewhere (title, town, quest board, item box) unverified; at Edges
+   that window (the Hub Info's Canteen rows went Centre, out of their Top box at 16:10, 2026-11-24). In a quest the mounting,
+   pinned and fishing bars (layer 101, y 512..520, x 518..774) go Centre whole: their right end went Right (issue 596,
+   2026-12-24). In a quest a layer 100
+   group wholly above y 240 goes Top, not Bottom (a mod's melody list dropped 80 at 16:10 with the Start menu open, issue
+   577, 2026-12-24). Wider than 16:9, a group of windows (97, 98, 100) with some in both halves of the canvas is placed window by
+   window, each by its own side (exec.c ui_group_hwindows: a frame is nine pieces in a fixed order): the Trader's inbox and
+   menus jumped to the centre while the details window between them was up (2026-12-24). MHGU_CONTROL `hudtrace` logs a frame's HUD quads and their anchors. Left: the HUD's layout elsewhere (title, town, quest board, item box) unverified; at Edges
    the Hunter Arts prompt goes right with its layer; whether an off-screen 3D view (equipment box preview, guild
    card) uses one of the three cameras (they are left alone unless 16:9).
 10. Keyboard remapping: an ini [Keyboard] section, one line per Switch button (`A = Mouse2`, `B = Space`; SDL key
@@ -2619,6 +2755,29 @@ path can't be completed there. forge.c doesn't start a plugin named "Partial Arc
 it and leaves nativeNX/partial/ as plain files (tests). Checked: the user's four trimmed mods moved into partial/
 folders (7929 archives) give the same 7927 merges in cache/arcmerge, byte for byte, as an independent Python merge;
 quest 101 reached (scratch-partial).
+
+A hunter with no body who can't move (#573, 2026-12-22): the hunter's skeleton is the equipped chest armour's model, looked up
+once when its archive is "done", which counts a failed load as done; a lookup that finds nothing reads as "nothing equipped".
+Forced (body.arc failing for one quest) it gives what the reports show: only the camp, the map marker and the HUD, the game's own
+log of the hunter at 0 0 0. Base game code, no mod needed. Now: (1) runtime/hle/partmodel.c tries every file that
+fails to load again, up to 3 times ("[load]" lines): maps, weapons, monsters, all archives and loose files, at the loader
+thread's close of a file it couldn't load (0xdc7870), with the file opened anew (forced to fail twice each: 6 of 6 map files, 41
+of 41 weapon, monster, hunter and Palico files, 232 of 232 loose ones loaded). The waits are 0.35 s a file at most, and after 20
+files that never loaded nothing is tried again, so it can't go on for ever. It also asks again for a part whose model isn't there, up to 3 times: chest, arms, waist, legs, helmet, hair and face, and
+a Palico's body, eyes, tail, ears and helmet, which the same code loads (each forced to fail: back in the first area). The
+issue's first screenshots are such parts: no legs or hands. Armour without a piece has no archive for it, and every armour,
+hair and face archive the game has holds its model, so an archive that's there with no model found is a failed load; (2) a partial archive whose merge failed was used in the game's place, models missing, for the
+whole session: now the game's is kept and it's logged; the merge's temporary file has the process id in its name (two games
+sharing a cache/ each lost about half the merges, seen on Linux: 268 and 265 of 537; now 537 each) and the move is retried while
+something holds the file; (3) romfs reads that fail are tried 4 times and logged (they read as zeros without a word), and a
+descriptor is never closed under another thread's read. What failed on the reporter's PC was none of these but the resource
+table, full after a few L / R switches at the quest counter: "Village quests in the Hub", 2026-12-26. Ruled out: late files
+(reads slowed to 1.5 s each: the loading screen waits), the engine heaps, the request pool, and the loader's threads (~39,000
+loads on Windows, ~11,000 on Linux, none bad). One of the issue's
+screenshots has the area's map missing together with the legs, so what fails isn't particular to armour. Not covered: data that
+is damaged but doesn't make the load fail. Text (.gmd) with a bad header is taken as it is, and a map archive with zeros in
+its middle (m01.arc at 0x20000) has the game write over a mutex and its loader thread wait on it for ever, with (1) off and
+the game's own inflate too. A map whose archives never load crashes the game (no function at 0, lr=81d6cc), also as before.
 
 Forge plugins (runtime/forge.c, interp.c; 2026-10-21): Forge (github.com/Fexty12573/forge) is a loader for code mods:
 its own module (exefs subsdk9) loads .nro plugins from the RomFS folder nativeNX/plugins/ and gives them hooks,
@@ -2754,6 +2913,17 @@ key_quest_markers.ini to the save folder), controller navigation; the game unaff
 trampolines (InputText callbacks, size constraints, list getters), mirrors of structs a plugin owns, and several
 ImGui plugins at once are written but not exercised by that plugin. MHGU_CONTROL for tests: `sdlkey [ctrl+]<key>`,
 `sdltext <text>`, `mouse <x> <y> [click]`; `mousemove <x> <y> <ms>` moves the camera as mouse look does.
+
+Overlays gone after hours of play (#603, 2026-12-24): fixed. The table of mirrors has 8192 entries and one was let go of
+only when a plugin destroyed its object. What ImGui frees by itself kept its entry: the glyphs of a font size
+(ImFontBaked_FindGlyph; the size's glyph list moves as it grows and goes when ImGui drops the size) and the font atlas's
+textures (a new one per growth or repack). Damage Numbers adds some with hits at new sizes (seen in a hunt); the
+reporter's table, with some 20 plugins, was full after three hours ("too many ImGui objects for plugins" in the log); from then on every plugin got NULL for any
+object it had not asked for before (numbers without glyphs, a mod's first foreground draw list) until a restart.
+mirrors_sweep now drops the mirrors of glyphs no live font size holds and of textures in neither the atlas's nor ImGui's
+list, when the mirrors in use reach twice what the last sweep left (512 at least) and when the table is full; one whose
+object still exists keeps its address. Still full after that: the log names the types. Rig: C:\MHGURecompile\scratch-i603
+(a plugin drawing at random sizes fills the old table in under 20 s; mk.sh builds an exe that logs the counts).
 
 Damage Numbers r30 (2026-10-26; it crashed the port at start, fine on emulators). Four gaps:
 - A hook inside a function (main+0x16dd7c, the end of f_36dc6c, which works out a hit's weak-spot flag): Forge writes
@@ -2919,3 +3089,39 @@ the process with _exit: a module's shutdown is called from there, after vkDevice
 is an export (mhgu_engine_module_api) read before the entry is called: refused after the entry had run, a newer module could
 have written past the host's table and left hooks into a library about to be unloaded. MhguHost.port_version is what a module
 checks against the port's internals, which are not an API. The fault report names the modules that were loaded.
+
+## Hitches from slow video memory (2026-12-26, issue #608)
+
+An RTX 3050 Laptop (driver 546.30) hitched every ~28 frames: the transient memory ring sat in video memory the CPU can
+write, parts of which take 15 - 24 ms per MB there instead of 0.2 - 0.4 (the reporter's measurements; not reproduced
+here). exec.c now has two rings. What is only copied (textures, 1 MB a frame, and vertex cache refreshes) goes through
+system RAM. What draws read in place stays in video memory, unless its write speed, measured when a chunk is new and at
+its first two reuses, is below 300 MB/s at two places: then that ring moves to system RAM too, with a `[vk] video memory
+is slow to write here` line in the log. `MHGU_RING_HOST=1` forces that, `0` never measures. GPU time a frame at 4K on an
+RTX 5070 Ti, before / everything in system RAM / only the copies: town 1.05 / 1.14 / 1.05 ms, hunt 1.26 / 1.35 / 1.27.
+AMD iGPU: no difference. The switch was tested with a made-up slow result. Not confirmed yet on the reporter's laptop.
+
+## Frame generation: menu windows (2026-12-24)
+
+The item box list's background slid away with the camera in generated frames: every untextured quad before the first
+textured one counted as part of the 3D picture. Only screen-wide ones do now. With the camera moving as the box opens,
+43% (Light) and 63% (FSR) of the list's pixels were wrong in a generated frame, now none. Menus that draw 3D models over a
+scene (the Smithy's preview) have a rule of their own (fsr.c menu_take), not seen at work yet.
+
+## Frame generation: review fixes (2026-12-23)
+
+A second method, `Light` (docs/FSR-PORT.md), and fixes from a code review: the pacer when generation fails mid-frame,
+the blended-depth rule limited to the 3D scene and to real blends, FG off back to 3 frames ahead and the game's state
+in pipelines.bin, the display-rate check for every VSync mode, Light's edges, Light on Vulkan 1.1. Checked on an RX 9070
+XT, Windows: quest 101 and the village, resizes, minimising, the menu, MHGU_VK11=1 with SGSR 2, FSR made to fail while
+running; the validation layer reports the same with it off, on and failing. Light's shader was chosen offline against 28
+real middle frames: 10% less error at moving edges than its first version, 20% fewer clearly wrong pixels there. Not looked
+into: a present that blocks under FIFO holding the queue lock (driver dependent). Untested: other vendors and systems.
+
+## FSR 3.1 frame generation (2026-12-22, branch feat/frame-generation)
+
+`[Upscaler] FrameGeneration` (default Off), runtime/nvn/vulkan/framegen.c; how it works: docs/FSR-PORT.md. Checked on an
+RX 9070 XT (Windows, 1280x720): quest 101 at ~34 real + 34 generated frames a second (36 without), presented 15 / 14 ms
+apart. The validation layer (with synchronization validation) reports the same messages with it off and on: a shader
+output without an attachment, one 1D image viewed as 2D, and PRESENT_AFTER_WRITE on the swapchain (all there before,
+not fixed here). Untested: other vendors and systems, window resizes, a large monster in a fight, multiplayer.
