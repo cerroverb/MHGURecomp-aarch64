@@ -333,7 +333,7 @@ static void link_reset(Link *l) {  // every field back to zero for a new network
 static bool aux_from(Link *l, int self, const uint8_t *m, int n);
 static bool ak_relayed(const uint8_t *m, int n);
 static void ak_received(const uint8_t *m, int n);
-static uint32_t ak_banned(const uint8_t *account, const uint8_t *mac);
+static uint32_t ak_banned(const uint8_t *account, const uint8_t *mac, bool *by_hand);
 static uint64_t ldn_ban_id(void);
 static void ak_refused(const uint8_t *buf, int n);
 // Mod lists in the hub (below, "mod lists in the hub")
@@ -1139,7 +1139,8 @@ static void *station_thread(void *arg) {
         hclose(acc.s);
         return NULL;
     }
-    uint32_t refuse = 0, banned = ak_banned(h.account, h.mac);
+    bool by_hand = false;
+    uint32_t refuse = 0, banned = ak_banned(h.account, h.mac, &by_hand);
     bool same_mac = !memcmp(h.mac, L.mac, 6);  // (MACs are random for each network session: the same one twice is a copy)
     for (int i = 1; i < MAX_NODES; i++) same_mac |= L.nodes[i].alive && !memcmp(h.mac, L.nodes[i].mac, 6);
     int slot = 0;
@@ -1154,11 +1155,12 @@ static void *station_thread(void *arg) {
     }
     if (refuse) {
         pthread_mutex_unlock(&L.mu);
-        uint32_t why[3] = {refuse, AK_REFUSE_TAG, banned};  // (a ban: the tag and its seconds left; older games read the first)
+        // (a ban: the tag, its seconds left and 1 when the host kicked the player by hand; older games read the first)
+        uint32_t why[4] = {refuse, AK_REFUSE_TAG, banned, by_hand};
         frame_send(acc.s, F_REFUSE, why, banned ? sizeof why : 4, NULL, 0);
         hclose(acc.s);
         LOG("[ldn] refused a player%s (result %#x%s)\n", acc.relay_pair ? " through the hub server" : "", refuse,
-            banned ? ": autokicked from this hub a moment ago" : same_mac ? ": its MAC address is already in the hub" : "");
+            banned ? by_hand ? ": kicked from this hub a moment ago" : ": autokicked from this hub a moment ago" : same_mac ? ": its MAC address is already in the hub" : "");
         return NULL;
     }
     Link *l = &L.nodes[slot];
@@ -1209,6 +1211,7 @@ static void *station_thread(void *arg) {
             if (!aux_from(l, slot, buf, n) || !ak_relayed(buf, n)) continue;
             emsync_aux_received(buf, (uint32_t)n);
             hpscale_aux_received(buf, (uint32_t)n);
+            latejoin_aux_received(buf, (uint32_t)n);
             hitsync_aux_received(buf, (uint32_t)n);
             partsync_aux_received(buf, (uint32_t)n);
             friends_aux_received(buf, (uint32_t)n);
@@ -2218,7 +2221,8 @@ void ldn_join_from_secret(const char *secret) {
 // requests. Adding a player is the request; accepting is adding them back. A rejected request stays out until the game
 // restarts (F.rejected), unless we add that player ourselves. In a hub, the games of version 4 tell each other their
 // friend codes and hunter names (F_AUX 0xE9 hellos), so a hunter there is added with a click. ini FriendRequests Off:
-// no requests shown, no hellos sent (adding by code still works).
+// no requests shown, no hellos sent (adding by code still works). recent-players.txt, there too, notes the hunters whose
+// hello came (time, code, name): the code of someone who left, or whose game crashed ours, is found there.
 #define FRIENDS_POLL_NS 30000000000ull
 #define FRIENDS_GAP_NS 5000000000ull  // (the least between two requests: a hosted or joined hub may change fast)
 #define HELLO_EVERY_NS 60000000000ull  // a hub's hellos also again this often (and whenever its players change)
@@ -2262,7 +2266,7 @@ static struct {
     char removed_names[FRIENDS_REMOVED_MAX][33];
     // the hub's hunters that said hello: by their address in the network
     int nhunters;
-    struct { uint32_t ip; uint8_t id[FRIEND_LEN]; char name[33]; } hunters[HUNTERS_MAX];
+    struct { uint32_t ip; uint8_t id[FRIEND_LEN]; char name[33]; int noted; } hunters[HUNTERS_MAX];
     // the friend we invite to our hub (ldn_friend_invite), until inv_until; the FriendStatus the last request told
     uint8_t inv_id[FRIEND_LEN];
     uint64_t inv_until;
@@ -2372,6 +2376,46 @@ static void friends_save_locked(void) {
         fprintf(f, "removed %s %s\n", t, F.removed_names[i]);
     }
     if (fclose(f) || (remove(path), rename(tmp, path))) LOG("[ldn] can't write %s\n", path);
+}
+
+// recent-players.txt: a line for each hunter met in a hub, added the moment their hello comes (a crash right after can't
+// lose it), the newest last. At RECENT_MAX bytes (some 1000 lines) its older half goes. Not in log.txt: players post
+// that one. friends_mu held.
+#define RECENT_MAX 65536
+static void recent_note_locked(const uint8_t *id, const char *name) {
+    static const char head[] = "# MHGURecomp recent players: when a hunter was met in a hub, their friend code, their name (newest last)\n";
+    static char old[RECENT_MAX];
+    char path[512], tmp[520], t[17], code[24], when[32] = "?";
+    friends_file(path, sizeof path, "recent-players.txt");
+    size_t n = 0;
+    bool full = false;
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        n = fread(old, 1, sizeof old, f);
+        full = n == sizeof old;
+        if (full && !fseek(f, -(long)(RECENT_MAX / 2), SEEK_END)) n = fread(old, 1, RECENT_MAX / 2, f);
+        fclose(f);
+    }
+    if (full) {  // (the newer half, from its first whole line on)
+        const char *nl = memchr(old, '\n', n);
+        size_t from = nl ? (size_t)(nl + 1 - old) : n;
+        snprintf(tmp, sizeof tmp, "%s.new", path);
+        if ((f = fopen(tmp, "wb"))) {
+            fputs(head, f);
+            fwrite(old + from, 1, n - from, f);
+            if (fclose(f) || (remove(path), rename(tmp, path))) LOG("[ldn] can't write %s\n", path);
+        }
+    }
+    if (!(f = fopen(path, "ab"))) { LOG("[ldn] can't write %s\n", path); return; }
+    if (!n) fputs(head, f);
+    else if (old[n - 1] != '\n') fputc('\n', f);  // (edited by hand)
+    time_t now = time(NULL);
+    struct tm tm;
+    if (localtime_r(&now, &tm)) strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &tm);
+    friend_text(id, t);
+    friend_shown(t, code, sizeof code);
+    fprintf(f, "%s  %s  %s\n", when, code, *name ? name : "(no name)");
+    fclose(f);
 }
 
 static void friends_load_locked(void) {
@@ -2573,15 +2617,23 @@ void friends_aux_received(const void *data, uint32_t len) {
     if (memcmp(m + 8, F.id, FRIEND_LEN)) {
         int i = 0;
         while (i < F.nhunters && F.hunters[i].ip != ip) i++;
-        if (i == F.nhunters && F.nhunters < HUNTERS_MAX)
+        if (i == F.nhunters && F.nhunters < HUNTERS_MAX) {
+            memset(&F.hunters[i], 0, sizeof F.hunters[i]);
             F.nhunters++, LOG("[ldn] friends: a hunter in the hub shared their friend code (%d now)\n", F.nhunters);
+        }
         if (i < F.nhunters) {
+            char was_name[33];
+            memcpy(was_name, F.hunters[i].name, sizeof was_name);
+            bool news = !F.hunters[i].noted || memcmp(F.hunters[i].id, m + 8, FRIEND_LEN);
             F.hunters[i].ip = ip;
             memcpy(F.hunters[i].id, m + 8, FRIEND_LEN);
             size_t k = 0;
             for (size_t j = 0; j < m[2]; j++)
                 if (m[8 + FRIEND_LEN + j] >= 0x20 && m[8 + FRIEND_LEN + j] != 0x7F) F.hunters[i].name[k++] = (char)m[8 + FRIEND_LEN + j];
             F.hunters[i].name[k] = 0;
+            // (4 lines a stay: a game that says another code or name in every hello can't push the others out of the file)
+            if ((news || strcmp(was_name, F.hunters[i].name)) && F.hunters[i].noted < 4)
+                F.hunters[i].noted++, recent_note_locked(F.hunters[i].id, F.hunters[i].name);
         }
         // A friend in our list with no name of their own (added by code alone, which names them with the code; or a
         // friends.txt line without a name) takes the hunter name their game goes by (a name the player typed stays).
@@ -3283,6 +3335,7 @@ static void *uplink_thread(void *arg) {
             ak_received(buf, n);
             emsync_aux_received(buf, (uint32_t)n);
             hpscale_aux_received(buf, (uint32_t)n);
+            latejoin_aux_received(buf, (uint32_t)n);
             hitsync_aux_received(buf, (uint32_t)n);
             partsync_aux_received(buf, (uint32_t)n);
             friends_aux_received(buf, (uint32_t)n);
@@ -4088,7 +4141,9 @@ HLE_FUNC("_ZN2nn3ldn6RejectENS0_11Ipv4AddressE", ldn_reject) { NTRACE(); LDN_CAL
 // (ldn_ban_id), which no one else can know: the friend code's account id, which anyone in a hub could work out, let a
 // player kicked while saying another's get that one refused.
 #define AK_MAGIC      0xEBu  // aux message (emsync.c 0xE5 / 0xE9 / 0xEA, hpscale.c 0xE6, hitsync.c 0xE7, partsync.c 0xE8, friends 0xE9)
-enum { AK_MEMBER = 1, AK_KICKED };  // u8 magic, u8 kind, u8 (member: its player slot; kicked: minutes until it may join)
+// u8 magic, u8 kind, u8 (member: its player slot; kicked: minutes until it may join). AK_HOST_KICKED: by hand (ldn_kick;
+// a kind of its own, so a build that only knows autokicks doesn't tell that player it was for cheating)
+enum { AK_MEMBER = 1, AK_KICKED, AK_HOST_KICKED };
 #define AK_MEMBER_NS  2000000000ull
 #define AK_NOTICE_NS  1500000000ull
 #define AK_BAN_NS     300000000000ull
@@ -4099,7 +4154,7 @@ enum { AK_MEMBER = 1, AK_KICKED };  // u8 magic, u8 kind, u8 (member: its player
 #define HITSYNC_HELLO 0xE7u           // hitsync.c's Hello: u8 magic, u8 0, u8 slot, u8 on
 
 static pthread_mutex_t ak_mu = PTHREAD_MUTEX_INITIALIZER;
-static struct { uint8_t account[8], mac[6]; uint64_t until; } ak_bans[AK_BANS];
+static struct { uint8_t account[8], mac[6]; bool by_hand; uint64_t until; } ak_bans[AK_BANS];
 static struct { uint32_t ip; uint64_t due; } ak_due[MAX_NODES];
 static uint64_t ak_next[4];  // a slot's next try
 
@@ -4116,7 +4171,7 @@ static volatile int ak_own_slot = -1;  // the host's own game's player slot (ldn
 static int aux_slot(const uint8_t *m, int n) {
     if (n < 3) return -1;
     switch (m[0]) {
-    case 0xE5: case 0xEA: return m[1];
+    case 0xE5: case 0xEA: case 0xED: return m[1];  // (0xED: late join, hle/latejoin.c)
     case 0xE9: return n == 6 ? m[1] : -1;
     case HITSYNC_HELLO: case 0xE8: return m[2];
     case AK_MAGIC: return m[1] == AK_MEMBER ? m[2] : -1;
@@ -4189,9 +4244,15 @@ static bool ak_relayed(const uint8_t *m, int n) { return !(n >= 1 && m[0] == AK_
 
 // Station: the host's notice before it sends us away.
 static void ak_received(const uint8_t *m, int n) {
-    if (n < 3 || m[0] != AK_MAGIC || m[1] != AK_KICKED) return;
+    if (n < 3 || m[0] != AK_MAGIC || (m[1] != AK_KICKED && m[1] != AK_HOST_KICKED)) return;
     int lang = config_language();
     char text[400];
+    if (m[1] == AK_HOST_KICKED) {
+        snprintf(text, sizeof text, settings_text(lang, UI_TEXT("You can join this hub again in %d minutes.")), m[2] ? m[2] : 1);
+        overlay_notice_for(settings_text(lang, UI_TEXT("The hub host kicked you")), text, 20000);
+        LOG("[ldn] the hub's host kicked us\n");
+        return;
+    }
     snprintf(text, sizeof text,
              settings_text(lang, UI_TEXT("The host doesn't have a mod you play with: it changes your weapon type, hunting style or moves. You can join this hub again in %d minutes.")),
              m[2] ? m[2] : 1);
@@ -4199,8 +4260,8 @@ static void ak_received(const uint8_t *m, int n) {
     LOG("[ldn] the hub's host autokicked us: its game saw our hunter play something it doesn't have (a mod it lacks)\n");
 }
 
-// Host: seconds this player is still banned for (0: not banned).
-static uint32_t ak_banned(const uint8_t *account, const uint8_t *mac) {
+// Host: seconds this player is still banned for (0: not banned). by_hand (may be NULL): the host kicked it (ldn_kick).
+static uint32_t ak_banned(const uint8_t *account, const uint8_t *mac, bool *by_hand) {
     uint64_t now = plat_now_ns();
     uint32_t left = 0;
     pthread_mutex_lock(&ak_mu);
@@ -4212,22 +4273,137 @@ static uint32_t ak_banned(const uint8_t *account, const uint8_t *mac) {
         bool same = has_id ? !memcmp(account, ak_bans[i].account, 8)
                            : all_zero(ak_bans[i].account, 8) && !all_zero(ak_bans[i].mac, 6) && !memcmp(mac, ak_bans[i].mac, 6);
         uint32_t s = (uint32_t)((ak_bans[i].until - now + 999999999ull) / 1000000000ull);
-        if (same && s > left) left = s;
+        if (same && s > left) {
+            left = s;
+            if (by_hand) *by_hand = ak_bans[i].by_hand;
+        }
     }
     pthread_mutex_unlock(&ak_mu);
     return left;
 }
 
-// Station: the host refused us; with the tag because it autokicked us a moment ago.
+// Station: the host refused us; with the tag because it kicked or autokicked us a moment ago.
 static void ak_refused(const uint8_t *buf, int n) {
     if (n < 12 || rd32(buf + 4) != AK_REFUSE_TAG) return;
     uint32_t min = (rd32(buf + 8) + 59) / 60;
+    bool by_hand = n >= 16 && rd32(buf + 12);
     int lang = config_language();
     char text[300];
-    snprintf(text, sizeof text, settings_text(lang, UI_TEXT("The host autokicked you from this hub. You can join it again in %d minutes.")),
+    snprintf(text, sizeof text,
+             settings_text(lang, by_hand ? UI_TEXT("The host kicked you from this hub. You can join it again in %d minutes.")
+                                         : UI_TEXT("The host autokicked you from this hub. You can join it again in %d minutes.")),
              min ? (int)min : 1);
     overlay_notice(settings_text(lang, UI_TEXT("Could not join the hub.")), text);
-    LOG("[ldn] the host autokicked us a moment ago: we can join its hub again in %u s\n", rd32(buf + 8));
+    LOG("[ldn] the host %s us a moment ago: we can join its hub again in %u s\n", by_hand ? "kicked" : "autokicked", rd32(buf + 8));
+}
+
+// That player runs mods, and every mod and cheat code it says it runs (mods_aux_received) is on in this game too: then what
+// it does is nothing "this game doesn't have", even if this game's own hunter hasn't done it yet. By the mods' folder names;
+// no list (an older build), a cut one, or no mods in it: false.
+static bool only_our_mods(uint32_t ip) {
+    enum { MAX_ITEMS = 1024 };
+    uint8_t *raw = malloc(MODLIST_MAX);
+    ModListItem *them = malloc(sizeof *them * MAX_ITEMS), *us = malloc(sizeof *us * MAX_ITEMS);
+    bool all = false;
+    if (raw && them && us) {
+        ModListCounts ct = {0}, cu = {0};
+        uint32_t len = ldn_mod_list_of(ip, raw, MODLIST_MAX);
+        int nt = len ? modlist_parse(raw, len, them, MAX_ITEMS, &ct) : -1;
+        len = modlist_build(raw, MODLIST_MAX);
+        int nu = len ? modlist_parse(raw, len, us, MAX_ITEMS, &cu) : -1;
+        all = nt > 0 && nu > 0 && ct.mods > 0 && nt == ct.mods_running + ct.cheats_running;
+        for (int i = 0; all && i < nt; i++) {
+            bool have = false;
+            for (int k = 0; k < nu && !have; k++) have = us[k].cheat == them[i].cheat && !strcmp(us[k].name, them[i].name);
+            all = have;
+        }
+    }
+    free(raw), free(them), free(us);
+    return all;
+}
+
+// Host: the end of a kick, by hand or not: the notice to that station, its link cut AK_NOTICE_NS later and the ban.
+// 0: no room for it, 1: under way, 2: it was already.
+static int kick_station(int slot, int node, uint32_t ip, const uint8_t *account, const uint8_t *mac, bool ours, uint64_t now, bool by_hand) {
+    bool again = false;
+    pthread_mutex_lock(&ak_mu);
+    int free_due = -1, ban = 0;
+    for (int i = 0; i < MAX_NODES; i++) {
+        again |= ak_due[i].ip == ip;
+        if (!ak_due[i].ip && free_due < 0) free_due = i;
+    }
+    if (!again && free_due >= 0) {
+        ak_due[free_due].ip = ip, ak_due[free_due].due = now + AK_NOTICE_NS;
+        for (int i = 1; i < AK_BANS; i++)  // (a free one, else the one that ends first)
+            if (ak_bans[i].until < ak_bans[ban].until) ban = i;
+        memcpy(ak_bans[ban].account, account, 8), memcpy(ak_bans[ban].mac, mac, 6);
+        ak_bans[ban].by_hand = by_hand;
+        ak_bans[ban].until = now + AK_BAN_NS;
+    }
+    pthread_mutex_unlock(&ak_mu);
+    if (again || free_due < 0) return again ? 2 : 0;
+    ak_next[slot] = now + AK_GONE_NS;
+    uint8_t m[3] = {AK_MAGIC, by_hand ? AK_HOST_KICKED : AK_KICKED, (uint8_t)(AK_BAN_NS / 60000000000ull)};
+    if (ours) {
+        pthread_mutex_lock(&L.mu);
+        if (L.nodes[node].alive && L.nodes[node].ip == ip) link_send(&L.nodes[node], F_AUX, m, sizeof m, NULL, 0);
+        pthread_mutex_unlock(&L.mu);
+    }
+    return 1;
+}
+
+// ---- Kick Player (hle/questkick.c: the host's own choice, in a hunt's Start Menu). The same end and ban as an autokick.
+// Stricter about who is who: a slot nobody claims (an older build, or any player in a crossplay hub) is the one station
+// that claims none only if it is also the only such player the game has in the hub (members, a bit per slot): a hunter
+// who has just left can still be in the list, and somebody else must not go in their place.
+int ldn_kick_target(int slot, uint32_t members, uint32_t *ip_out) {
+    if (ip_out) *ip_out = 0;
+    if (slot < 0 || slot > 3 || slot == ak_own_slot || L.state != ST_AP_CREATED) return LDN_KICK_GONE;
+    int node = -1, claims = 0, unknown = 0, unknown_node = -1;
+    uint32_t open = members & 0xf, ip = 0;
+    if (ak_own_slot >= 0) open &= ~(1u << ak_own_slot);
+    pthread_mutex_lock(&L.mu);
+    bool ours = !L.ryu && !L.room;
+    for (int i = 1; i < MAX_NODES; i++) {
+        if (!node_at(L.info, i)[NODE_CONNECTED] || (ours && !L.nodes[i].alive)) continue;
+        int gs = ours ? L.nodes[i].game_slot : 0;
+        if (gs) open &= ~(1u << (gs - 1));
+        if (gs == slot + 1) claims++, node = i;
+        else if (!gs) unknown++, unknown_node = i;
+    }
+    if (!claims && unknown == 1 && open == 1u << slot && !(ours && L.nodes[unknown_node].claim_refused)) node = unknown_node;
+    if (node > 0 && claims <= 1) ip = rd32(node_at(L.info, node) + NODE_IP);
+    pthread_mutex_unlock(&L.mu);
+    if (ip_out) *ip_out = ip;
+    return ip ? LDN_KICK_READY : claims || unknown ? LDN_KICK_UNSURE : LDN_KICK_GONE;
+}
+
+bool ldn_kick(int slot, uint32_t members, uint32_t ip, const char *name) {
+    uint32_t now_ip;
+    if (ldn_kick_target(slot, members, &now_ip) != LDN_KICK_READY || now_ip != ip) {
+        LOG("[ldn] kick: slot %d is no longer the player who was chosen: not kicked\n", slot);
+        return false;
+    }
+    int node = -1;
+    uint8_t account[8] = {0}, mac[6] = {0};
+    pthread_mutex_lock(&L.mu);
+    bool ours = !L.ryu && !L.room;
+    for (int i = 1; i < MAX_NODES; i++)
+        if (node_at(L.info, i)[NODE_CONNECTED] && rd32(node_at(L.info, i) + NODE_IP) == ip) node = i;
+    if (node > 0) {
+        memcpy(mac, node_at(L.info, node) + NODE_MAC, 6);
+        if (ours) memcpy(account, L.nodes[node].account, 8);
+    }
+    pthread_mutex_unlock(&L.mu);
+    if (node < 0 || !kick_station(slot, node, ip, account, mac, ours, plat_now_ns(), true)) return false;
+    LOG("[ldn] kick: %.32s (slot %d, %s) sent away by the host, and refused for %llu minutes\n", name && *name ? name : "a hunter", slot,
+        ipstr(ip), AK_BAN_NS / 60000000000ull);
+    int lang = config_language();
+    char text[300];
+    snprintf(text, sizeof text, settings_text(lang, UI_TEXT("%.32s can't rejoin for %d minutes.")), name && *name ? name : "?",
+             (int)(AK_BAN_NS / 60000000000ull));
+    overlay_notice(settings_text(lang, UI_TEXT("Kicked a player")), text);
+    return true;
 }
 
 bool ldn_autokick(int slot, int why, const char *name) {
@@ -4235,7 +4411,9 @@ bool ldn_autokick(int slot, int why, const char *name) {
     uint64_t now = plat_now_ns();
     if (now < ak_next[slot]) return false;
     ak_next[slot] = now + AK_RETRY_NS;
-    const char *what = why == LDN_KICK_CLASS ? "a weapon type" : why == LDN_KICK_STYLE ? "a hunting style" : "weapon actions";
+    const char *what = why == LDN_KICK_CLASS ? "a weapon type" : why == LDN_KICK_STYLE ? "a hunting style"
+                     : why == LDN_KICK_SWAP ? "moves of another hunting style, which" : why == LDN_KICK_DRINK ? "walking while drinking, which"
+                     : "weapon actions";
     int node = -1, claims = 0, unknown = 0, unknown_node = -1;
     uint32_t ip = 0;
     uint8_t account[8] = {0}, mac[6] = {0};
@@ -4263,34 +4441,19 @@ bool ldn_autokick(int slot, int why, const char *name) {
                 "the slot, %d say none): not kicked\n", slot, what, claims, unknown);
         return false;
     }
-    bool again = false;
-    pthread_mutex_lock(&ak_mu);
-    int free_due = -1, ban = 0;
-    for (int i = 0; i < MAX_NODES; i++) {
-        again |= ak_due[i].ip == ip;
-        if (!ak_due[i].ip && free_due < 0) free_due = i;
+    if ((why == LDN_KICK_SWAP || why == LDN_KICK_DRINK) && ours && only_our_mods(ip)) {
+        LOG("[ldn] autokick: slot %d plays %s the original game doesn't have, but it runs only mods this game has too: not kicked\n", slot, what);
+        return false;
     }
-    if (!again && free_due >= 0) {
-        ak_due[free_due].ip = ip, ak_due[free_due].due = now + AK_NOTICE_NS;
-        for (int i = 1; i < AK_BANS; i++)  // (a free one, else the one that ends first)
-            if (ak_bans[i].until < ak_bans[ban].until) ban = i;
-        memcpy(ak_bans[ban].account, account, 8), memcpy(ak_bans[ban].mac, mac, 6);
-        ak_bans[ban].until = now + AK_BAN_NS;
-    }
-    pthread_mutex_unlock(&ak_mu);
-    if (again || free_due < 0) return again;
-    ak_next[slot] = now + AK_GONE_NS;
-    uint8_t m[3] = {AK_MAGIC, AK_KICKED, (uint8_t)(AK_BAN_NS / 60000000000ull)};
-    if (ours) {
-        pthread_mutex_lock(&L.mu);
-        if (L.nodes[node].alive && L.nodes[node].ip == ip) link_send(&L.nodes[node], F_AUX, m, sizeof m, NULL, 0);
-        pthread_mutex_unlock(&L.mu);
-    }
+    int done = kick_station(slot, node, ip, account, mac, ours, now, false);
+    if (done != 1) return done > 1;
     LOG("[ldn] autokick: %.32s (slot %d, %s) plays %s this game doesn't have: sent away, and refused for %llu minutes\n",
         name && *name ? name : "a hunter", slot, ipstr(ip), what, AK_BAN_NS / 60000000000ull);
     int lang = config_language();
     const char *line = why == LDN_KICK_CLASS ? UI_TEXT("Their weapon type isn't in your game.")
                      : why == LDN_KICK_STYLE ? UI_TEXT("Their hunting style isn't in your game.")
+                     : why == LDN_KICK_SWAP ? UI_TEXT("They used moves of another hunting style.")
+                     : why == LDN_KICK_DRINK ? UI_TEXT("They walked around while drinking.")
                                              : UI_TEXT("They used moves your game doesn't have.");
     char text[300];
     if (name && *name) snprintf(text, sizeof text, "%.32s: %s", name, settings_text(lang, line));
@@ -4325,11 +4488,11 @@ void ldn_autokick_tick(int my_slot) {
         n = 0;
         pthread_mutex_lock(&L.mu);
         for (int i = 1; i < MAX_NODES; i++)
-            if (node_at(L.info, i)[NODE_CONNECTED] && ak_banned(none, node_at(L.info, i) + NODE_MAC))
+            if (node_at(L.info, i)[NODE_CONNECTED] && ak_banned(none, node_at(L.info, i) + NODE_MAC, NULL))
                 go[n++] = rd32(node_at(L.info, i) + NODE_IP);
         pthread_mutex_unlock(&L.mu);
         for (int i = 0; i < n; i++) {
-            LOG("[ldn] autokick: %s was autokicked a moment ago: sent away again\n", ipstr(go[i]));
+            LOG("[ldn] autokick: %s was kicked a moment ago: sent away again\n", ipstr(go[i]));
             reject_ip(go[i]);
         }
     }

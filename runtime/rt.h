@@ -6,6 +6,7 @@
 
 #include "cpu.h"
 #include "exitcode.h"
+#include "forge.h"
 #include "log.h"
 #include "platform.h"
 
@@ -54,7 +55,9 @@ typedef struct Module {
     const char *mod;  // the mod it comes from (a subsdk), else NULL
 } Module;
 
-#define MAX_MODULES 128  // main + sdk + mods' subsdks + Forge plugins
+// main, sdk and up to 10 mods' subsdks, the plugins (MAX_PLUGINS: forge.h), and each one's older copy once reloaded
+// (forge.c reload_plugin_code keeps it, and loads the new file into a free slot first)
+#define MAX_MODULES (12 + 2 * MAX_PLUGINS + 1)
 extern Module g_modules[MAX_MODULES];
 extern int g_nmodules;
 extern int g_nexefs;  // the code modules of exefs/: main, sdk, then the mods' subsdks (g_modules[0..g_nexefs)); then Forge's
@@ -65,6 +68,9 @@ bool loader_moved(uint32_t addr, uint32_t slack, int32_t *shift);
 uint32_t loader_find_symbol(const char *name);
 // An NRO (a module loaded at run time: Forge plugins) at base, relocated against the loaded modules. NULL if invalid.
 Module *loader_load_nro(const char *name, const uint8_t *data, size_t len, uint32_t base);
+void loader_discard_nro(Module *m);
+bool loader_module_exports_suffix(const Module *m, const char *suffix);
+bool loader_module_imports_from(const Module *consumer, const Module *provider);
 uint32_t loader_module_symbol(const Module *m, const char *name);  // a symbol this module defines, or 0
 // Thread-local data of plugins (-mtp=soft, -ftls-model=initial-exec: R_ARM_TLS_TPOFF32): a thread's block is the 8-byte
 // TCB, then each such module's tls_size bytes at its tls_off. The size is 0 when no plugin uses it.

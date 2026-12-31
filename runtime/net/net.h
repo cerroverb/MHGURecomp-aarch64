@@ -73,6 +73,7 @@ void ldn_join_from_secret(const char *secret);  // someone's Discord "Join": onl
 
 // Friends (link version 4): this install's friend code and the list, in the save folder (friends-id.bin,
 // friends.txt); the hub server tells each player which of the friends it lists are online and list it back.
+// recent-players.txt there notes the hunters met in hubs (time, friend code, name).
 #define LDN_FRIENDS_MAX 64
 // (BUSY: their FriendStatus is Do Not Disturb: online, without a hub to join)
 enum { LDN_FRIEND_UNKNOWN, LDN_FRIEND_OFFLINE, LDN_FRIEND_ONLINE, LDN_FRIEND_HOSTING, LDN_FRIEND_IN_HUB, LDN_FRIEND_BUSY };
@@ -112,8 +113,13 @@ int ldn_friend_account_ids(uint64_t *out, int max);
 int ldn_game_friends(uint64_t *ids, char (*names)[33], int max);  // the same, with the names in our list
 // Autokick ([Multiplayer] AutokickCheaters): the hub we host sends the hunter in that player slot away (with a notice to
 // that player, then a 5-minute ban); false: not the host, or which player has the slot can't be told. name may be NULL.
-enum { LDN_KICK_CLASS = 1, LDN_KICK_STYLE, LDN_KICK_MOVES };
+enum { LDN_KICK_CLASS = 1, LDN_KICK_STYLE, LDN_KICK_MOVES, LDN_KICK_SWAP, LDN_KICK_DRINK };  // (SWAP: moves of another style)
 bool ldn_autokick(int slot, int why, const char *name);
+// The host's own kick (hle/questkick.c), with the same ban: can the hunter in that slot be kicked, and which station it is.
+// members: the player slots the game has in the hub, a bit each. ldn_kick: false if that slot isn't station ip any more.
+enum { LDN_KICK_GONE, LDN_KICK_UNSURE, LDN_KICK_READY };  // (UNSURE: which station has the slot can't be told)
+int ldn_kick_target(int slot, uint32_t members, uint32_t *ip);
+bool ldn_kick(int slot, uint32_t members, uint32_t ip, const char *name);
 void ldn_autokick_tick(int my_slot);  // each frame: our slot to the host (a station), the kicks when due (the host)
 void friends_aux_received(const void *data, uint32_t len);  // an F_AUX message from another game (0xE9: a friend hello)
 
@@ -138,6 +144,13 @@ void partsync_aux_received(const void *data, uint32_t len);  // an F_AUX message
 // hle/hpscale.c: large monster HP by the number of hunters; the host's settings go to the others
 void hpscale_tick(void);            // each frame, from the game's input polling
 void hpscale_aux_received(const void *data, uint32_t len);
+
+// hle/latejoin.c: a quest joined after its host departed; who can do it is told to the others
+void latejoin_tick(struct Cpu *c);  // game thread, each frame
+void latejoin_aux_received(const void *data, uint32_t len);
+int latejoin_started_with(void);     // the hunters the quest started with, once somebody came late to it; 0: nobody did
+void latejoin_udp_received(uint32_t src_ip, const void *data, uint32_t len);  // in crossplay, a datagram to this port:
+#define LATEJOIN_UDP_PORT 47319     // the emulators' Late Join plugin's port (crossplay)
 
 #ifdef __cplusplus
 }

@@ -65,6 +65,7 @@ typedef struct {
     int ldn_port;             // local play: the port a hosted hub listens on (TCP; UDP for LAN search)
     char ldn_join[256];       // local play: hosts to search besides the LAN (host[:port], comma separated)
     int sync_small_monsters;  // multiplayer: small monsters synced like large ones (runtime/net/emsync.c)
+    int late_join;            // multiplayer: quests can be joined after their host departed (runtime/hle/latejoin.c)
     int lag_compensation;     // multiplayer: melee and bow/bowgun hits count as the hunter saw them (runtime/net/hitsync.c)
     int bonus_content;        // free downloads copied from a donor save into saves without any (runtime/services/bonus.c)
     int village_in_hub;       // L / R at the Hub's / Pub's quest counter switch to Village quests (runtime/hle/villagehub.c)
@@ -83,6 +84,8 @@ typedef struct {
                               // the mouse is the camera / right stick only and its buttons are the [Keybinds]
     int mouse_input;          // [Mouse] MouseInput: 0: the game takes nothing from the mouse (or a touch screen's taps,
                               // which come as a mouse): no camera, no clicks, no menu pointer (Forge's menu still has it)
+    int hybrid_input;         // [Mouse] HybridInput: a controller and the mouse used at once: a controller's press or stick
+                              // leaves the menu pointer where it is, and a click leaves the controller's button prompts
     float aspect_ratio;       // the picture's shape (width / height), 0: the window's; never below 16:10 (config.c)
     float fov;                // 3D camera field of view factor (1: the game's)
     int ui_anchor;            // where the HUD goes on a picture wider than 16:9: UI_*
@@ -230,7 +233,7 @@ extern float g_fov_scale;          // boot diagnostic value; camera_fovy reads c
 extern uint32_t g_ui_size[2];      // the game's 2D canvas size (tools/gen.py PATCHES: 0xdbcd48, 0xdbcd54)
 extern float g_ui_anchor_aspect;   // the HUD's width / height, 16:9 .. g_render_aspect (nvn/vulkan/exec.c)
 extern uint32_t g_fsr_output[2];   // FSR on: the size it upscales to (what g_render_size would be without it), else 0
-extern float g_fsr_lod_bias;       // FSR on: texture LOD bias for the lower render size, log2(render / output); else 0
+extern float g_fsr_lod_bias;       // FSR on: texture LOD bias for the lower render size (config.c fsr_lod_bias); else 0
 float camera_fovy(float fovy, float aspect);  // a 3D camera's vertical field of view for its aspect (gen.py PATCHES)
 float camera_aspect(float aspect);            // a 3D camera's aspect: the screen's, a preview's 16:9 shape (gen.py PATCHES)
 extern volatile float g_preview_box_aspect[4];  // model preview boxes drawn lately: shape (render pixels), when; and when
@@ -291,6 +294,7 @@ float config_live_mouse_smoothing(void);
 int config_live_mouse_capture(void);
 int config_live_menu_mouse(void);  // [Mouse] MenuMouse (any thread)
 int config_live_mouse_input(void);  // [Mouse] MouseInput (any thread)
+int config_live_hybrid_input(void);  // [Mouse] HybridInput (any thread)
 enum { MOUSE_CAPTURE_CLICK, MOUSE_CAPTURE_HUNT };  // a click in the window captures the mouse; or a hunt does as well
 float config_live_draw_distance(void);
 int config_live_fxaa(void);
@@ -360,6 +364,7 @@ int config_live_friend_online_notices(void);  // [Multiplayer] FriendOnlineNotic
 int config_live_friend_hub_notices(void);     // [Multiplayer] FriendHubNotices (net/ldn.c)
 int config_live_friend_status(void);          // [Multiplayer] FriendStatus: FRIEND_STATUS_* (net/ldn.c, hle/presence.c)
 int config_live_sync_small_monsters(void);  // [Multiplayer] SyncSmallMonsters (net/emsync.c)
+int config_live_late_join(void);         // [Multiplayer] LateJoin (hle/latejoin.c)
 int config_live_lag_compensation(void);  // [Multiplayer] LagCompensation (net/hitsync.c)
 int config_live_autokick(void);          // [Multiplayer] AutokickCheaters (net/hitsync.c)
 int config_live_save_backups(void);     // [Save Backups] BackupsKept while Backups is on, else 0 (services/fs.c)

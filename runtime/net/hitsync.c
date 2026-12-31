@@ -59,8 +59,13 @@
 // run with lag compensation off too, and a weapon class, a style or weapon actions this game has nothing for
 // (TRUST_KICK: never the damage, which real lag can trip, nor an unknown weapon piece) send that hunter away from the
 // hub (ldn.c ldn_autokick: a notice to that player, the link cut, a 5-minute ban). Outside a quest (the Hub) the
-// copies' weapon class and style are checked twice a second, for that alone. Only a copy this game has is
-// judged: a hunter in a quest the host isn't in is judged once back in the Hub (class and style only).
+// copies' weapon class and style are checked twice a second, for that alone, and must stay the same unknown ones for
+// TOWN_NS: back from a quest the game first makes the Hub's copies from the records it has kept, and their own games'
+// data can replace those a moment later. In a quest nobody is sent away once it's over (complete, failed, the rewards).
+// Two mods that use only actions the game has are told by how they use them: walking while drinking, and the moves of a
+// hunting style that isn't the hunter's (autokick_action).
+// Only a copy this game has is judged: a hunter in a quest the host isn't in is judged once back in the Hub (class and
+// style only).
 //
 // Debug: MHGU_LOG_HITSYNC=1 logs each report and copy's hit and adds up per hunter what a report said against what the
 // hunter's copy did on the owner (how much the original game would have lost or added). MHGU_HITSYNC_DIFF=1 instead
@@ -238,6 +243,9 @@ static bool large(uint32_t en, uint32_t *info) {
 #define FN_EQ_LOOKUP  0x33c208u   // (manager, piece kind, id): the piece's data, 0 if this game has none
 #define EQ_MGR_LIT    0x46ee4cu   // f_46ec84's literal: from 0x46ece8, the GOT entry of the manager's pointer
 #define G_SQUEST      0x1a8ad90u  // sQuest *: +0xa4 the quest being played (cQuestData, +8 its number)
+#define SQ_STATE      0x50u       // u8 there: 2 the hunt is on, 3 complete, 4 the rewards
+#define TOWN_NS       10000000000ull  // Hub: an unknown class or style, the same all this time, before an autokick
+#define TOWN_GAP_NS   2000000000ull   // ... with no more than this between two looks (a loading screen starts it anew)
 #define BAD_MOVE_NS   60000000000ull
 #define PAIR_NS       1500000000ull
 #define PAIR_MIN      20
@@ -260,6 +268,11 @@ typedef struct { uint64_t at; uint16_t id; int part, dmg; } PHit;
 #define PQ 24
 static struct { PHit rep[PQ], copy[PQ]; int nrep, ncopy, pairs, high; int64_t rep_dmg, copy_dmg; } g_pair[4];
 
+// Autokick (autokick_action): a hunter drinking, and per quest and slot the drinks it walked in, another style's moves
+typedef struct { uint32_t pl; uint64_t at; float x, z, lx, lz; uint16_t face, lface; uint8_t steps; bool gulp; } Drink;  // pl 0: not
+static Drink g_drink[4], g_own_drink;
+static uint8_t g_drinks[4], g_swaps[4];
+
 static uint32_t quest_no(void) {
     uint32_t q = LD32(G_SQUEST);
     if (!sane(q)) return 0;
@@ -267,9 +280,15 @@ static uint32_t quest_no(void) {
     return sane(qd) ? LD32(qd + 8) : 0;
 }
 
+static bool hunt_on(void) {
+    uint32_t q = LD32(G_SQUEST);
+    return quest_no() && LD8(q + SQ_STATE) == 2;
+}
+
 static void trust_clear(int s) {
     g_distrust[s] = 0, g_bad_at[s] = 0, g_slot_pl[s] = 0, g_pend[s].pl = 0;
     memset(&g_pair[s], 0, sizeof g_pair[s]);
+    g_drink[s].pl = 0, g_drinks[s] = 0, g_swaps[s] = 0;
 }
 
 // Each time before the state is used: a new quest (trust_tick saw none being played), or another copy in that slot.
@@ -283,17 +302,23 @@ static void trust_sync(int slot, uint32_t pl) {
 }
 
 // Autokick: that slot's hunter (its copy pl) sent away from our hub, for a TRUST_KICK reason.
-static void kick(int slot, int why, uint32_t pl) {
-    if (!(why & TRUST_KICK) || !autokicking()) return;
+static void send_away(int slot, int why, uint32_t pl) {  // (why: LDN_KICK_*)
     char name[33] = "";
     uint32_t rec = sane(pl) ? LD32(pl + PL_INFO) : 0;
     if (sane(rec)) memcpy(name, G2H(rec + PL_NAME), 32);
-    ldn_autokick(slot, why & TRUST_CLASS ? LDN_KICK_CLASS : why & TRUST_STYLE ? LDN_KICK_STYLE : LDN_KICK_MOVES, name);
+    ldn_autokick(slot, why, name);
+}
+static void kick(int slot, int why, uint32_t pl) {
+    if (!(why & TRUST_KICK) || !autokicking()) return;
+    send_away(slot, why & TRUST_CLASS ? LDN_KICK_CLASS : why & TRUST_STYLE ? LDN_KICK_STYLE : LDN_KICK_MOVES, pl);
 }
 
 static void distrust(int slot, int why, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 static void distrust(int slot, int why, const char *fmt, ...) {
-    if (g_distrust[slot] & why) return;
+    if (g_distrust[slot] & why) {  // (known already: an autokick that couldn't be done then, e.g. before the hunt was on)
+        if (hunt_on()) kick(slot, why, g_slot_pl[slot]);
+        return;
+    }
     char what[160];
     va_list ap;
     va_start(ap, fmt);
@@ -303,7 +328,8 @@ static void distrust(int slot, int why, const char *fmt, ...) {
     g_distrust[slot] |= (uint8_t)why;
     LOG("[hitsync] slot %d: %s%s\n", slot, what,
         first && active() ? ": its hit reports aren't used for the rest of this quest (its copy's hits count, as in the original game)" : "");
-    kick(slot, why, g_slot_pl[slot]);
+    if (hunt_on()) kick(slot, why, g_slot_pl[slot]);
+    else if ((why & TRUST_KICK) && autokicking()) LOG("[hitsync] slot %d: not autokicked, the hunt isn't on\n", slot);
 }
 
 // -- gear
@@ -344,22 +370,29 @@ static void check_gear(Cpu *c, int slot, uint32_t pl) {
 }
 
 // Outside a quest (the Hub): only for an autokick, the weapon type and style its copy shows (no trust state there).
-// From hitsync_tick (the Hub's copies get no netPlAction).
+// From hitsync_tick (the Hub's copies get no netPlAction). One look proves nothing: a copy can be made from a record that
+// is about to be replaced (seen: back from a quest, a copy with an unknown class, made again with the right one 1 ms later).
 static void check_gear_town(int slot, uint32_t pl) {
-    uint32_t rec = LD32(pl + PL_INFO);
-    if (!sane(rec)) return;
-    uint32_t cls = equipcheck_panel_class(rec), style = LD8(rec + REC_STYLE);
-    if (cls == CLASS_PALICO) return;
-    int why = !equipcheck_class_known(cls) ? TRUST_CLASS : !style_known(cls, style) ? TRUST_STYLE : 0;
-    if (!why) return;
-    static uint64_t said[4];  // (twice a second: the log once in a while)
+    static struct { uint32_t pl, cls, style; uint64_t since, seen, said; } g[4];  // the unknown gear that slot shows
+    uint32_t rec = sane(pl) ? LD32(pl + PL_INFO) : 0;
+    uint32_t cls = sane(rec) ? equipcheck_panel_class(rec) : CLASS_PALICO, style = sane(rec) ? LD8(rec + REC_STYLE) : 0;
+    int why = cls == CLASS_PALICO ? 0 : !equipcheck_class_known(cls) ? TRUST_CLASS : !style_known(cls, style) ? TRUST_STYLE : 0;
     uint64_t now = plat_now_ns();
-    if (!said[slot] || now - said[slot] > 10000000000ull) {
-        said[slot] = now;
-        LOG("[hitsync] slot %d in town: %s %u isn't in this game\n", slot, why == TRUST_CLASS ? "weapon class" : "hunting style",
-            why == TRUST_CLASS ? cls : style);
+    if (!why) {
+        if (g[slot].pl && sane(rec)) LOG("[hitsync] slot %d in town: gear this game has after all\n", slot);
+        g[slot].pl = 0;
+        return;
     }
-    kick(slot, why, pl);
+    if (g[slot].pl != pl || g[slot].cls != cls || g[slot].style != style || now - g[slot].seen > TOWN_GAP_NS) {
+        g[slot].pl = pl, g[slot].cls = cls, g[slot].style = style, g[slot].since = now;
+        if (!g[slot].said || now - g[slot].said > 10000000000ull) {
+            g[slot].said = now;
+            LOG("[hitsync] slot %d in town: %s %u isn't in this game (sent away if it stays so)\n", slot,
+                why == TRUST_CLASS ? "weapon class" : "hunting style", why == TRUST_CLASS ? cls : style);
+        }
+    }
+    g[slot].seen = now;
+    if (now - g[slot].since >= TOWN_NS) kick(slot, why, pl);
 }
 
 static void town_tick(void) {
@@ -371,7 +404,7 @@ static void town_tick(void) {
     int me = local_slot();
     for (int s = 0; sane(sp) && me >= 0 && s < 4; s++) {
         uint32_t pl = LD32(sp + 0x1c + 4u * (uint32_t)s);
-        if (s != me && sane(pl)) check_gear_town(s, pl);
+        if (s != me) check_gear_town(s, pl);  // (0: nobody there)
     }
 }
 
@@ -470,13 +503,205 @@ static void bad_move(int slot, uint32_t no) {
 // The pending action of that slot: ended by this game (counts), still running (doesn't), or not yet known.
 static void pend_check(int slot, uint64_t now, bool replaced) {
     if (!g_pend[slot].pl) return;
+    trust_sync(-1, 0);  // (one from the last quest: its copy's address can be another's now)
     uint32_t pl = g_pend[slot].pl;
+    if (!pl) return;
     if (slot_of(pl) != slot) { g_pend[slot].pl = 0; return; }  // (that copy is gone)
     bool same = LD16(pl + PL_ACT_ST) == g_pend[slot].st && LD16(pl + PL_ACT_NO) == g_pend[slot].no;
     if (same && !replaced && now - g_pend[slot].at < KEPT_NS) return;
     if (!same) bad_move(slot, g_pend[slot].no);
     else if (g_trust_log) LOG("[trust] slot %d's copy kept action %u running: something here runs it\n", slot, g_pend[slot].no);
     g_pend[slot].pl = 0;
+}
+
+// -- Autokick only: two mods that send nothing unknown. Both are read from what that hunter's game says (its messages),
+// never from this game's copy moving on by itself, and only a kick follows: its hit reports stay in use.
+//
+// Walking while drinking (a "Rise" style potion mod): the mod keeps the game's own drinking actions (0001:085, then 0001:087;
+// only drinks, pills and the like use them) and moves the hunter during them. The original game takes no input there and
+// never turns the hunter: 0.0 degrees in some 200 drinks with the stick held every way, under a monster's attacks and
+// pushes (one moved a hunter 161 units), with Speed Eating, and with lag and lost packets; a hit ends the drink with an action of
+// its own (group 0040) before the first position after it. So being moved says nothing. A drink counts only when the
+// hunter walks: from one position its game sends to the next (~7.5 a second) a step of a walk's length (the mod's: 14-22),
+// the way it faces, while it faces another way than when the drink began; DRINK_STEPS of those, and DRINK_MANY such drinks
+// in a quest. Looked at only until DRINK_TO_NS, before the fastest honest drink is over: its hunter can walk off
+// then, and the message that says so can come late. Speed Eating plays it 1.7 times as fast (2.1 s), a Guild hunter's SP
+// State cuts both halves short (2.6 s, its second half 0001:312, which isn't looked at anyway), both together 1.53 s. Not Prowlers, whose actions are numbered their own way.
+//
+// Changing the hunting style in a hunt (Flex Style): the style is changed in that hunter's own game only, so its record here
+// keeps the old one, and its moves are the new style's. The game's archives say which styles have a command for an action
+// (one file per command, plcmd_com_0x<group>_<number>, in w<class>_m<style> and com_m<style>): an action that exactly one
+// style has, and not the hunter's, can't come from its buttons. SWAP_ACTS: the ones looked at, which every weapon's archives
+// give to one style only and the game's code never starts by itself. Still read from the archives, so a mod in this game
+// that gives another style such a command makes it known. Alchemy has such actions too, but the code starts some of them:
+// there it is the barrel taken out (ACT_BARREL), which no command starts, only using item 246 (0x4f8190's case for it), the
+// Alchemy Barrel. Hunter Arts are actions of their own (group 0x4000, or the weapon's): Absolute Evasion isn't Adept's evade.
+// A change to Guild or Striker doesn't show.
+//
+// Not judged when this game has the mod too, whatever else the player runs: a plugin here hooks the drinking (FN_DRINK) or
+// has given the item box's style menu a seventh row (STYLE_ROW7: Flex Style does as it loads, chosen or not), or this
+// game's own hunter has done it. Nor when the player's mods are all in this game (ldn.c only_our_mods).
+#define FN_PL_POS     0x3ffff4u   // netPlPositionQuest's apply (message r0, the copy r1): where it goes, its heading, HP
+#define FN_DRINK      0x4fafc4u   // (player): the end of a drink, what the item does (0001:087)
+#define FN_PL_STYLE   0x468818u   // (player): the hunting style in its record: vtable +0x168 of an ordinary hunter
+#define VT_STYLE      0x168u
+#define PL_TO_X       0x1480u     // a copy: f32 where its game last said it is (x, y, z), and u16 its heading there
+#define PL_TO_Z       0x1488u
+#define PL_TO_FACE    0x14a0u
+#define PL_X          0x40u       // a hunter: f32 x, y, z, and u16 its heading (65536: a full turn)
+#define PL_Z          0x48u
+#define PL_FACE       0xfecu
+#define ACT_COMMON    1u
+#define ACT_DRINK     85u         // taking the item out (1.4 s; the mod: 0.6 s)
+#define ACT_DRINK_END 87u         // drinking (2.2 s; the mod: up to 3.9 s)
+#define DRINK_TO_NS   1400000000ull  // since its start (the original's end: 3.5 s; at its fastest 1.53)
+#define DRINK_TURN    4551           // 25 degrees, from the heading it began with
+#define DRINK_STEP_MIN 4.0f
+#define DRINK_STEP_MAX 60.0f         // (a lost position or two makes one step of several)
+#define DRINK_AHEAD   8192           // 45 degrees either side of the heading
+#define DRINK_STEPS   3
+#define DRINK_MANY    2
+#define SWAP_MANY     3
+#define COMMON_ACTS   512u
+static const uint16_t SWAP_ACTS[] = {166, 169,        // Aerial: the hop
+                                     171, 172, 173,   // Adept: its evade
+                                     276, 277, 278};  // Valor: the sheathe stance
+#define STYLE_ROW7    0x182c5b8u  // u32 after the style menu's six (row -> style: 0 1 2 3 5 4), here another table's start
+#define STYLE_ROW7_IS 0x000e0013u
+#define ACT_BARREL    270u
+#define STYLE_ALCHEMY 4u
+static volatile bool g_have_drink, g_have_swap;  // this game's own hunter has done it
+
+static int turned(uint32_t a, uint32_t b) { return abs((int)(int16_t)(uint16_t)(a - b)); }
+
+static void drink_start(Drink *d, uint32_t pl, uint32_t x, uint32_t z, uint32_t face) {
+    *d = (Drink){.pl = pl, .at = plat_now_ns(), .x = LDF(pl + x), .z = LDF(pl + z), .face = LD16(pl + face)};
+    d->lx = d->x, d->lz = d->z, d->lface = d->face;
+}
+
+// A position from that drinking hunter's game: true once per drink, at its DRINK_STEPS-th step.
+static bool drink_step(Drink *d) {
+    float x = LDF(d->pl + PL_TO_X), z = LDF(d->pl + PL_TO_Z), dx = x - d->lx, dz = z - d->lz, len = sqrtf(dx * dx + dz * dz);
+    uint16_t face = LD16(d->pl + PL_TO_FACE), was = d->lface;
+    d->lx = x, d->lz = z, d->lface = face;
+    if (!d->gulp || LD16(d->pl + PL_ACT_ST) != ACT_COMMON || LD16(d->pl + PL_ACT_NO) != ACT_DRINK_END) return false;
+    if (plat_now_ns() - d->at > DRINK_TO_NS || turned(face, d->face) < DRINK_TURN) return false;
+    if (!(len >= DRINK_STEP_MIN && len <= DRINK_STEP_MAX)) return false;  // (also not a number)
+    uint32_t way = (uint32_t)(int32_t)(atan2f(dx, dz) * (65536.0f / 6.28318531f));
+    if (turned(way, face) > DRINK_AHEAD && turned(way, was) > DRINK_AHEAD) return false;
+    return d->steps < 255 && ++d->steps == DRINK_STEPS;
+}
+
+static bool drink_hooked(void) {
+    uint32_t w;
+    return fnhook_get(FN_DRINK) || fnhook_entry_word(FN_DRINK, &w) || fnhook_entry_word(FN_DRINK + 4u, &w);
+}
+
+static bool swap_mod_here(void) { return LD32(STYLE_ROW7) != STYLE_ROW7_IS; }
+
+static void pl_pos(Cpu *c) {
+    uint32_t pl = c->r[1];
+    fnhook_call_next(c, FN_PL_POS);
+    int slot = autokicking() && hunt_on() ? slot_of(pl) : -1;
+    if (slot < 0 || slot == local_slot() || g_drink[slot].pl != pl) return;
+    Drink *d = &g_drink[slot];
+    bool walked = drink_step(d);
+    if (g_trust_log)
+        LOG("[drink] slot %d age %4llu ms msg87 %d copy %04x:%u at %.1f %.1f face %u from %.1f %.1f %u steps %u\n", slot,
+            (unsigned long long)((plat_now_ns() - d->at) / 1000000), d->gulp, LD16(pl + PL_ACT_ST), LD16(pl + PL_ACT_NO), (double)d->lx,
+            (double)d->lz, d->lface, (double)d->x, (double)d->z, d->face, d->steps);
+    if (!walked || g_have_drink || drink_hooked()) return;
+    if (g_drinks[slot] < 255) g_drinks[slot]++;
+    LOG("[hitsync] slot %d walked around while drinking (%d of %d)\n", slot, g_drinks[slot], DRINK_MANY);
+    if (g_drinks[slot] >= DRINK_MANY) send_away(slot, LDN_KICK_DRINK, pl);
+}
+
+// Adds the common actions that archive has commands for to has[] (bit: the style). False: it can't be read.
+static bool cmds_read(const char *rpath, uint32_t style, uint8_t *has) {
+    const char *path = romfs_host_path(rpath);
+    FILE *f = path ? fopen(path, "rb") : NULL;
+    if (!f) return false;
+    uint8_t head[12];
+    bool ok = fread(head, 1, sizeof head, f) == sizeof head && !memcmp(head, "ARC", 4);
+    int n = ok ? head[6] | head[7] << 8 : 0;
+    for (int i = 0; ok && i < n; i++) {
+        char e[80];
+        ok = fread(e, 1, sizeof e, f) == sizeof e;
+        if (!ok) break;
+        e[63] = 0;  // (the entry's path)
+        const char *cmd = strstr(e, "\\plcmd_com_0x0001_");
+        unsigned long no = cmd ? strtoul(cmd + 18, NULL, 10) : COMMON_ACTS;
+        if (no < COMMON_ACTS) has[no] |= (uint8_t)(1u << style);
+    }
+    fclose(f);
+    return ok && n > 0;
+}
+
+// The one style that has a command for that common action (or the barrel), when it isn't this hunter's own; else -1 (its own, several
+// styles', none's, or it can't be told).
+static int other_style(uint32_t pl, uint32_t no) {
+    static struct { int8_t read; uint8_t has[COMMON_ACTS]; } cls_acts[16];  // read: 0 not yet, 1 yes, -1 can't be
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    uint32_t vt = LD32(pl), rec = LD32(pl + PL_INFO);
+    if (vt < 0x200000u || (vt & 3u) || LD32(vt + VT_STYLE) != FN_PL_STYLE || !sane(rec) || no >= COMMON_ACTS) return -1;
+    uint32_t cls = LD8(rec + REC_CLASS), own = LD8(rec + REC_STYLE);
+    if (cls >= CLASS_PALICO || own > 5 || !equipcheck_class_known(cls)) return -1;
+    if (no == ACT_BARREL) return own == STYLE_ALCHEMY ? -1 : (int)STYLE_ALCHEMY;
+    bool look = false;
+    for (unsigned i = 0; i < sizeof SWAP_ACTS / sizeof SWAP_ACTS[0]; i++) look |= no == SWAP_ACTS[i];
+    if (!look) return -1;
+    pthread_mutex_lock(&mu);
+    if (!cls_acts[cls].read) {
+        bool ok = true;
+        for (uint32_t s = 0; ok && s < 6; s++) {
+            char path[64];
+            snprintf(path, sizeof path, "nativeNX/arc/player/quest/w%02u_m%u.arc", cls, s);
+            ok = cmds_read(path, s, cls_acts[cls].has);
+            snprintf(path, sizeof path, "nativeNX/arc/player/quest/com_m%u.arc", s);
+            ok = ok && cmds_read(path, s, cls_acts[cls].has);
+        }
+        cls_acts[cls].read = ok ? 1 : -1;
+        if (!ok) LOG("[hitsync] the hunting styles' commands of weapon class %u can't be read: other styles' moves aren't judged\n", cls);
+    }
+    uint32_t has = cls_acts[cls].read > 0 ? cls_acts[cls].has[no] : 0;
+    pthread_mutex_unlock(&mu);
+    if (!has || (has & (has - 1u)) || (has >> own & 1u)) return -1;
+    int s = 0;
+    while (!(has >> s & 1u)) s++;
+    return s;
+}
+
+// A copy's new action, as its game sent it.
+static void autokick_action(int slot, uint32_t pl, uint32_t st, uint32_t no) {
+    if (st != ACT_COMMON || (no != ACT_DRINK && no != ACT_DRINK_END)) g_drink[slot].pl = 0;
+    if (st != ACT_COMMON || !autokicking() || !hunt_on()) return;
+    uint32_t rec = LD32(pl + PL_INFO);
+    if (no == ACT_DRINK && sane(rec) && LD8(rec + REC_CLASS) != CLASS_PALICO) drink_start(&g_drink[slot], pl, PL_TO_X, PL_TO_Z, PL_TO_FACE);
+    if (no == ACT_DRINK_END && g_drink[slot].pl == pl) g_drink[slot].gulp = true;
+    int s = other_style(pl, no);
+    if (s < 0 || g_have_swap || swap_mod_here()) return;
+    if (g_swaps[slot] < 255) g_swaps[slot]++;
+    LOG("[hitsync] slot %d (hunting style %u) used common action %u, which only style %d has (%d of %d)\n", slot,
+        LD8(LD32(pl + PL_INFO) + REC_STYLE), no, s, g_swaps[slot], SWAP_MANY);
+    if (g_swaps[slot] >= SWAP_MANY) send_away(slot, LDN_KICK_SWAP, pl);
+}
+
+// This game's own hunter (trust_tick, each frame): what it does, others may too.
+static void autokick_own(uint32_t pl) {
+    static uint32_t last;
+    uint32_t st = LD16(pl + PL_ACT_ST), no = LD16(pl + PL_ACT_NO), act = st << 16 | no;
+    if (st != ACT_COMMON || (no != ACT_DRINK && no != ACT_DRINK_END)) g_own_drink.pl = 0;
+    else if (!g_have_drink && no == ACT_DRINK && act != last) drink_start(&g_own_drink, pl, PL_X, PL_Z, PL_FACE);
+    float ox = LDF(pl + PL_X) - g_own_drink.x, oz = LDF(pl + PL_Z) - g_own_drink.z;
+    if (g_own_drink.pl == pl && !g_have_drink && turned(LD16(pl + PL_FACE), g_own_drink.face) >= DRINK_TURN && ox * ox + oz * oz >= 900.0f) {
+        g_have_drink = true;
+        LOG("[hitsync] this game's hunter walks while drinking (a mod's): other hunters may too\n");
+    }
+    if (act != last && st == ACT_COMMON && !g_have_swap && other_style(pl, no) >= 0) {
+        g_have_swap = true;
+        LOG("[hitsync] this game's hunter used common action %u, which only another hunting style has (a mod's): other hunters may too\n", no);
+    }
+    last = act;
 }
 
 static void pl_action(Cpu *c) {
@@ -488,6 +713,7 @@ static void pl_action(Cpu *c) {
     trust_sync(slot, pl);
     check_gear(c, slot, pl);
     uint32_t st = LD16(pl + PL_ACT_ST), no = LD16(pl + PL_ACT_NO);
+    autokick_action(slot, pl, st, no);
     int e = st == ACT_WEAPON ? move_empty(pl, no, false) : -1;
     if (g_trust_log) LOG("[trust] slot %d's copy: action %04x:%u%s\n", slot, st, no, e > 0 ? " (no case for it here)" : e < 0 ? "" : " (known)");
     if (e > 0) g_pend[slot].pl = pl, g_pend[slot].st = st, g_pend[slot].no = no, g_pend[slot].at = plat_now_ns();
@@ -500,6 +726,7 @@ static void trust_tick(void) {
     int me = local_slot();
     uint32_t sp = LD32(G_SPLAYER), pl = sane(sp) && me >= 0 ? LD32(sp + 0x1c + 4u * (uint32_t)me) : 0;
     if (sane(pl) && LD16(pl + PL_ACT_ST) == ACT_WEAPON) move_empty(pl, LD16(pl + PL_ACT_NO), true);
+    if (sane(pl) && autokicking()) autokick_own(pl);
 }
 
 // -- damage: a report against its copy's hit
@@ -942,4 +1169,5 @@ void hitsync_init(void) {
     fnhook_set(FN_AGGRO, hle_register("hitsync:aggro", aggro));
     fnhook_set(FN_EN_APPLY, hle_register("hitsync:apply", en_apply));
     fnhook_set_outer(FN_PL_ACTION, hle_register("hitsync:plaction", pl_action));
+    fnhook_set_outer(FN_PL_POS, hle_register("hitsync:plpos", pl_pos));
 }

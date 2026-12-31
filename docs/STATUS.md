@@ -157,6 +157,18 @@ alpha test / alpha-to-coverage, primitive restart, vertex buffer size, mip data,
 - Debug aids: F10 / "dump [n]" (all passes of n frames, depth-only passes as grey + raw float32), run-debug.bat,
   MHGU_DUMP_VERBOSE=1 (targets, pipeline state, sampler, 16 floats of the first fragment uniform buffers per pass),
   MHGU_CB_WATCH=<fs addr>, MHGU_SAMPLER_LOG=1, MHGU_TEX_LOD=n, MHGU_CLEAR_DRAW=1 / F9 (clears as draws).
+  F10 also logs, without any switch, how the characters should look and what was drawn (2026-12-30, issues #569 dark
+  hunters / Palicos and #619 dyes, hair and fur white, neither reproduced here): runtime/hle/chardump.c the hunters' chosen
+  colours and our hunter's three lights, exec.c dump_character each lit draw's colour and lights ("[dump] char"). Read it so:
+  the dye in "hunter" but "colour 1.000 1.000 1.000" on its draws = the game wrote white; "SENT OTHER" = the GPU got
+  something else than the game wrote (ours); "NOT LINKED" = the lights lost the area's settings and stay as they were. Plain
+  parts are 1 1 1 too, so compare with a dump from an area that looks right.
+  #569's answer (a player's F10 log, 2026-12-30): "NOT LINKED" in area 1 with the camp's 0.30 / 0.15 lights. The game links
+  the hunter's lights to the new area's settings once per area change; when those aren't there yet they keep the last area's.
+  runtime/hle/charlight.c links them as soon as they are ("[charlight]" in the log when the game's own link failed).
+  Cause: the Instant Area Transitions mod (1.22.0) runs the area change's states 2 - 10 (0x89fb68) in one frame, and the new
+  settings are only made between frames; reproduced with it, fine without. MHGU_CHARLIGHT_MISS=1 fakes it. #619 (white dyes) is
+  something else: set once, not touched by an area change.
 
 ## Fixed (2026-10-20): holes in dynamic shadows (pending the user's in-game check)
 
@@ -569,6 +581,21 @@ takes a long list: Definitive Edition has 1106 Hub and 547 Village quests. Seen:
 failed. reload_list now releases the old list first, as the game does. 5 switches, then quest 1080: 15201 in use and no
 hunter before, 3571 after, as without a switch.
 
+The table four times as large (2026-12-28, runtime/hle/restable.c): a log of 0.24.2 with 18 mods (Definitive Edition with 1106 Hub
+quests, HD packs, Skin Loader, Frontier weapons) had the same failure with the switch above off: every return to the Pub after the first quest,
+hunters and Palicos without a body. An insert tries 33 buckets, so it only fails when nearly all 15360 slots are taken; Definitive
+Edition's Hub list is 8848 files, a town 2400, and something in that set of mods keeps some 3000 to 4000 more from the first quest on. What
+does isn't known: Definitive Edition 6.0.0 alone, with or without HD packs, has 10359 before and after the same quest (11401).
+The table now has 12288 buckets of 5 (61440 files), at +0x2d000 behind the manager's own data (the manager 0x69000 bytes instead of
+0x2c458). All the code that uses it is in 0xdc6b44 - 0xdcbbf0; its 68 words are in restable.inc, read by gen.py (make gen) and
+put into memory at startup, for functions that a mod has run in the interpreter. The log lists the kinds of files loaded ("[load]")
+when there are more than the game has room for, and when an armour's model isn't found: that names what is kept.
+partmodel.c also reloaded a part for ever when something kept asking for it (244 times each in that log, 14 s a visit): once given
+up, it is left alone until it hasn't been looked up for 5 s. Tested (scratch-de2, Definitive Edition 6.0.0, 7600 files never let go of,
+quest 11401 and back): before, 15360 in use, a black Pub and broken hunters (with more kept, a crash as the quest loads); after,
+16791 in use, everything there, the same with eight of the functions interpreted. Without mods and without files kept: the same
+counts as before.
+
 At the switch the menu was also gone for a frame: the counter's guide check (0x982e70) skips the state's step in the frame
 the guide's preset (+0x243c) changes, and state 0 has its own (2). ui_update now sets it along with the state. And with the
 Target panel open (+0x2438) state 0 never ran, so L / R there locked the counter up: they are ignored until it is closed.
@@ -651,6 +678,107 @@ instant-clear cheat; at 0x588d40 the quest's bit cleared first and 0x5ae3b4 made
 call. As the poster: 40101 set, 40102 unlocked. Not the poster, On: "[deviant] quest 0040101 cleared, posted by someone
 else: it counts here too", set, 40102 unlocked. Off: not set. 40102 (locked), On: "not unlocked in this save", not set.
 Rig: C:\MHGURecompile\scratch-deviant (hunt.sh; the harness code isn't kept). Not checked yet: two real players.
+
+## Late join: a quest joined after its host departed (2026-12-28)
+
+runtime/hle/latejoin.c (its header has the design), `[Multiplayer] LateJoin` (default On), the settings' Hub page. Every
+game says once a second which slot it plays and that it can do this (F_AUX 0xED: slot, version, and from the quest's host:
+open, quest, places, seconds since the departure). The host's quest is open while the hunt is on (sQuest +0x50 = 2) and
+every hunter in it has said so; only then do the hub's games put its record back to "recruiting". Otherwise it stays closed
+as in the original game, also for a hunter whose own game has the setting off. The Quest Board's ribbon says "Late Join:
+Open" or "Late Join: Closed" instead of "In Progress" (0x81171c draws the rows, texts 1/0x23 and 1/0x24).
+
+Checked with three instances on one PC: the host alone, then two latecomers at once and one after the other; an early and a
+late joiner; leaving and coming back; a player who enters the hub only after the departure; two quests in a row; the quest's
+end and rewards; the same monster HP, rows, positions and list colours in all games; a hit of the latecomer counts
+everywhere; Palicos (with two hunters each brings one, with a third they leave); an early joiner without it (closed, opens
+when that one leaves); a hub member without it (sees "In Progress", is refused); everybody departing together (unchanged).
+
+Two traps in the game's own code. Somebody signed up but not at the gate yet lost the place when another latecomer was let
+in: the start goes out again and event 11 drops the sign-up. The board builds its rows from the first record of a quest, so
+an early joiner in a lower slot than the host hid the open quest (0x3e1c04).
+
+The same file also runs as a Forge plugin for emulators (github.com/Huss3A/MHGU-LateJoin); that one was played with four
+players and with Prowlers (host, early joiner, latecomer). After joining, a monster can stand a little off until its
+next action. Untested: four players with this build itself, real internet latency.
+
+Crossplay hubs (2026-12-29): F_AUX doesn't reach the emulators, so there the same 16 bytes go out as UDP broadcasts on port
+47319 inside the hub's network, which is what the plugin sends and hears. A slot belongs to the first address that speaks for
+it. An emulator without the plugin says nothing, so a quest with it in stays closed. Checked with two instances and a Ryujinx
+1.4.0 with plugin 1.0.0 in one hub, over this port's own Ryujinx server: the Ryujinx hunter late into our quest, then one of
+ours into that same quest; one of ours into the Ryujinx hunter's quest; Ryujinx without the plugin as early joiner (closed).
+HP, hunters and rows agreed in all games. Untested: suyu-style rooms, several emulators, crossplay over the internet.
+
+Fixed after the merge (2026-12-29), all found with 2-3 instances:
+- "Quest Failed" for everybody with 49 minutes left. Every 61 s the games tell each other their quest clock (0x5a57e0, asked
+  from 0x5a56b4) and go on from the lowest of all present. A newcomer still loading counts as present and said 0: about 5 s of
+  every 61 here, more with slower loads. Now it answers once its hunt is on (sQuest +0x50 = 2), and the games in the quest
+  take a 0 from a newcomer (one without this, the plugin 1.0.0) as their own clock.
+- [Monster HP] by the number of hunters: the newcomer's game counted itself too (host 1634, newcomer 6536 max HP with x0.5 /
+  x2). Once somebody came late every game goes by the hunters the quest started with, part HP and later monsters included.
+- The faints before the join were not told: reward sQuest +0xc0 (0: failed), +0x166a their number, +0x166b per slot, +0x5d the
+  free one (food skill) used up; counted in 0x5a9934.
+- A hunt-a-thon's second monster never came to a newcomer who joined during it: nothing to see or hit there for the rest of
+  the quest. The next monster comes by waves (sQuest +0x1560 wave, +0x1561 how many of it came, +0x1562 who is to come; its
+  network id is 10 x wave + place) once all of the last one are gone, and then through a handshake of all games (+0x155e;
+  5 waits for its place, which the leader tells once: +0x15e4, cleared when the monster is loaded). Now the newcomer's game
+  gets the host's wave (3 s after its own quest began) and asks for the place again (Ask, 4 bytes) when it waits for it.
+- Objective progress ("slay 20" with 8 slain showed 20 left): sQuest +0xec, three of 12 bytes. Only for show: a game takes
+  another's count only when it is lower (0x5a823c), and the quest's end comes from the host for everybody.
+- Deliveries ("Find the Ferns", Village 101): what is left is counted from the delivery box (sQuest +0x1778, +4 seven {item,
+  count} per slot; 0x5b40a4), and a player's delivery goes out as that player's own count so far (0x5b4600 puts it in the box).
+  A newcomer's box was empty, and in a slot somebody had left, or its own from before, its first delivery took that slot's
+  count back to 1 in every game: 6 of 8 became 4, and eight ferns no longer finished the quest. The host now sends the box
+  too (BoxInfo).
+- The supply box is one for all in the game: a player asks for a place (0x4160bc kind 0), the leading game grants it once and
+  sends everybody all places taken (sQuest +0x1a54 +0xb8, a bit each) and there (+0xc0); later supplies (the subquest's row,
+  +0xd0 / +0xda: came) are announced (0x5b0028). A newcomer saw what was already taken until somebody next took something
+  (asking for it gave nothing). BoxInfo has the taken places and what came, too.
+- A quest that ended (won or lost) while a newcomer loaded left them alone in a new one: their game had heard its end, then set
+  the quest up. The end is one record (sQuest 0x5a9490: clock, objectives, +0x28 state, +0x2a 1 = final). The newcomer's
+  game keeps the one it hears while loading, and every game in the quest passes it on meanwhile (EndInfo, 60 bytes); 1.5 s
+  into its hunt it ends its own quest with it, also when everybody else has gone: rewards after a win, the Hub after a loss.
+  Which quest it is and the hunters it started with are noted when it is let in: the host can be gone before its setup.
+- With SyncSmallMonsters the small monsters pushed the large ones' last actions out of the 8 that a newcomer is told.
+- What broke or moved in the stage was whole again for a newcomer (walls, rocks, gates: other collision than the others'), and
+  a siege's fort had its full HP there; the newcomer's game running the monster later would have told everybody that HP with
+  the next hit. A game says both once: an object's action as it plays (message 112, 0x715328), the fort when it is hit (102,
+  0x5aec00). An object keeps its last action (+0x185, 0xff none), so the quest's host now sends the state itself, with the
+  monsters' messages: a 112 per object that has one, and the siege's phase (sQuest +0x1776) and fort (+0x1772, +0x1774) if
+  there is one (send_stage; the log says how many). The game's own messages: any newcomer understands them, an emulator host
+  needs a plugin made from this file. The newcomer sees the pieces break as it arrives. (Patch by Scrimas, 2026-12-30.)
+- Tried in the Fortress (Lao-Shan Lung, two games). Before: the newcomer in phase 1 with 600 / 600, and one hit on the fort there
+  healed it for everybody (570 / 555 became 590 / 600). With send_stage: the same phase, fort and walls. Three things were left:
+  - The Dragonator: every game runs its clock itself (stage +0x36c state, +0x370 frames left, 0x703c7c), a newcomer's from the
+    start: ready there with 11 minutes to go for the others. The host's clock now goes along with QuestInfo (StageInfo, 36 bytes),
+    taken once, 3 s into the newcomer's hunt.
+  - How often an object's HP ran out (+0x183) makes its next action (0x715d7c); message 112 has it, but the game doesn't read it.
+    A newcomer's next hit on a wall at its second stage would put it back to the first for everybody. In StageInfo too.
+  - Lao-Shan Lung walks in a few very long actions, and the last action sent again had his place, heading and HP as it began: the
+    newcomer saw him set out from there and stay that far behind (1500 units after 20 s of walking). An action older than 5 s now goes
+    out with the monster's place and heading of now, and every one with its HP of now (send_em_action): within 300 units.
+  Vanilla has three quests there (11319, 90016, 1011037); mods with their own map on that stage use the same fort and Dragonator.
+  Rig: C:\MHGURecompile\scratch-siege (mkquest.py puts 11319 under a number the test save can post; siege.py).
+Monsters ignored whoever had posted the quest (0.25.0 to 0.25.2, reported 2026-12-30 as "only attacks the player who accepts the
+quest"; fixed the same day). sEnemy +0x25ac has a bit per slot for hunters the monsters leave alone, made anew every update
+(0x2692ac): a hunter counts only while their own quest record is at "departed" (0x3e29f4, then 0x3e2f64). The poster's game runs
+the large monsters, and there our open quest's record is at "recruiting": its own hunter's attention score was 0 on every update
+and the target pickers (0x2c5b14) left them out, alone in an online quest too. 0x3e29f4 now says yes for our own slot while the
+record is at "recruiting" by us (departed()); it is also asked for who is present and who left (0x5c06b4, 0x5c0d20). With
+LateJoin switched off during such a quest the record stayed at "recruiting" to its end; now it goes back to "departed".
+Measured on the poster's game (two instances, both hunters beside the monster; samples with a hunter as the target, poster /
+joiner): 0.25.2 0 / 71, after a late join 0 / 26, everything off 44 / 42, the joiner on 0.24.1 (the quest stays closed, so no
+bug) 15 / 22, a 0.24.1 poster 14 / 14, a 0.23.0 joiner 12 / 12 or poster 8 / 16; fixed 22 / 17, after a late join 16 / 17. The Forge plugin made from this file has the same bug until it is made anew.
+Rig: C:\MHGURecompile\scratch-target (tgt.py <run> <on|off|late:on|tog:on> <s>).
+The quest's host leaving (abandon, or its game closed) needs nothing: the quest goes on for the others as in the original game,
+another game runs the monsters after a few seconds, and it can be finished, by a late joiner alone too. Nobody can join late
+any more then.
+The faints, hunters, waves, objectives and boxes come from the quest's host (QuestInfo 48 bytes, BoxInfo 128, StageInfo 36; games and
+plugins that only know the 16-byte Hello drop them by their size), and only when somebody needs them: once a second while a
+newcomer stands by at the gate or loads and for 10 s after, when they change while somebody who came late is in the quest,
+and when one of those finds its quest isn't as last said and asks (Ask 0xff). Nobody joins late: nothing but the Hello, once
+a second as the lag compensation's. An emulator newcomer needs a plugin made from this file to get them.
+Rig: C:\MHGURecompile\scratch-pr622-rig (lj.py; s7.py times a join on the clock, v1.py all three).
 
 ## Quest 713 "Research Team's First Rodeo": black screen after the clear (2026-11-07, not a port bug)
 
@@ -1353,7 +1481,17 @@ Lag compensation "only works on one monster of a multi-monster quest" (issue 591
 
 Autokick (2026-12-09, [Multiplayer] AutokickCheaters, default Off, Network tab; hitsync.c decides, ldn.c kicks). A hub host with it on sends away a hunter caught with a gameplay mod it lacks, judged by the trust checks above (they now also run with lag compensation off while autokicking), but only on the sure signs: an unknown weapon class (TRUST_CLASS, split off TRUST_WEAPON), an unknown style, or two weapon actions with no case here. Never the damage check (real lag can trip it) nor an unknown weapon piece. It works whoever posted the quest. In the Hub the copies get no netPlAction, so there the class and style of sPlayer's slots are polled twice a second. The game's own Kick Players (Start Menu, Hub Settings, "Kick other players from your Hub. (Only Hosts can do this.)") only shows in the Hub; through Pia (0x1551ed0, the only caller) it ends in nn::ldn::Reject, which is the end the autokick uses too (reject_ip), so it works in a quest. Order: an F_AUX notice (magic 0xEB, kind 2) to that station, the link cut 1.5 s later (F_DESTROY, reason Rejected: the game shows 2618-6 "Connection lost"), then 5 minutes of refusals at the hello. The ban matches the account id, which the link Hello now carries after its old 52 bytes (older hosts read only those, and older joiners' 52 are still taken), or the MAC (random per ldn Initialize). A ban refusal is F_REFUSE + "KICK" + the seconds left, so 0.21.8+ joiners show why. Which station has the player slot: each station sends F_AUX 0xEB kind 1 with its slot every 2 s, and older builds' lag compensation Hello also counts. The host doesn't relay 0xEB. A slot nobody claims goes to the one station that claims none. Two claims, or several unknown stations: no kick (logged). After a kick the slot is left alone for 60 s, because the game keeps the gone hunter's copy there for 10-20 s. Crossplay hubs have no F_AUX: the kick works by elimination only (no notice), and a banned MAC is sent away again. Tested with two instances (scratch-trust: AUTOKICK=1, two.sh JBUILD/HBUILD pick a build per side): a Wilds Long Sword joiner got cut mid-quest on actions 240/241, with the notice received, reason 5 and the host still running; a Magnet Spike joiner was cut in the Hub 4 s after joining, and its rejoin was refused ("can join again in 191 s", the game showed "Unable to enter Hub."); a plain joiner went through the Hub, a quest and 16 swings without a kick; an old-build (master 2737d52) Wilds joiner joined the new host and was cut mid-quest (no notice there); a new joiner joined an old host and played normally. Not tested: crossplay, 3-4 players, the poster being kicked mid-quest (the host loses the monsters' owner), a relayed internet join, whether the overlay notice is easy to read (the rig's SDR screenshots are taken before the overlay).
 
+Autokick: honest hunters sent away after a hunt (2026-12-29, a player's report without a log: "very rarely", back in the Hub, reason unknown). The Hub's look at a copy's weapon class and style acted on a single reading. Back from a quest the game makes the Hub's copies from the records it kept (sPlayer +0x1b5c + slot * 0x560; at 0x474ae0, for every slot with a player in the Hub and a record marked valid), and data from the hunters' own games can replace a record and make the copy again a moment later. Measured with class 5 written into the host's kept record: a copy with class 5, 1 ms later another with the right class 7, and the first one was enough for a kick. How a wrong value gets into a kept record on its own wasn't found: normally a player leaving clears it (0x4776d4), and a returning joiner's data also arrives while the host is still at the rewards. A two-game return without the poke read right throughout (sampled about every 50 us), and no weapon's original code was found to start an action its switch has no case for (constants only, not table-driven ones). Now the same unknown class or style on the same copy must hold for 10 s in the Hub (TOWN_NS; a gap of 2 s, i.e. a loading screen, starts anew), and in a quest nobody is sent away unless the hunt is on (sQuest +0x50 = 2: not in the countdown after it, at the rewards or while loading). A pending action from the last quest is also dropped before it can count in the next. The lag compensation's own distrust is unchanged. Tested with two instances (scratch-akfix: t.py, ret.py): class 5 in the host's Hub record for 5 s, then put right: the build before kicked at once, this one doesn't; for good: sent away after 10.4 s, with its notice; two unknown actions (0010:300) in the hunt: still kicked on the second; the same two after "Quest Complete": not kicked.
+
+Autokick: two mods that send nothing unknown (2026-12-30, hitsync.c autokick_action / pl_pos; on top of the entries above, only with AutokickCheaters on, only a kick: the hunter's hit reports stay in use). (1) Walking while drinking ("Rise" potion mod, rise_mobile_medicine.nro): no new action. It keeps the game's own 0001:085 (taking the item out, 0.6 s with the mod, 1.4 s without) and 0001:087 (drinking), moves and turns the hunter during them and lets it roll out (087 -> 0001:006), so the host gets ordinary position messages (netPlPositionQuest, apply 0x3ffff4: +0x10 position, +0x20 heading) for a copy that is drinking. In the original a drink has no command table and takes no input: over all stick directions and a mashed roll the hunter moved 0 and turned 0.0 degrees. A monster's body put onto a drinking hunter does move it (up to 63 units measured) but turns it 0.0 degrees, and another hunter running into it does nothing. Checked further on the user's doubt (2026-12-30, the honest joiner drinking over and over with the stick held and turning, MHGU_LDN_LAG 150-200 and MHGU_LDN_LOSS 10-15): some 200 drinks, a monster attacking and pushing (up to 161 units), Speed Eating (skill 0xe3: the drink takes 2.1 s, not 3.5): 0.0 degrees in all of them, on the joiner's own game too; a hit ends the drink with an action of its own (group 0040), which reached the host before any position after it. The first rule (turned 25 degrees and moved 30 from the start, for 0.4 s) stood on the turn alone, since pushes move further than that; now the hunter must walk: a drink counts at three steps (4-60 units from one position message to the next; the mod's are 14-22) the way the hunter faces, within 45 degrees, while it faces 25 degrees or more away from where the drink began, during 0001:087 (here too), up to 1.4 s after its start. Honest drinks had none, the mod's mostly 3-7 in that time. The limit is below the fastest honest drink (the user's point): a Guild hunter in SP State (player +0x2844 bit 0x4000, latched per action at +0x2b20) has both halves cut short at a set frame, 2.58 s with the second half as 0001:312 instead of 087; that stacks with Speed Eating: 1.53 s. Two such drinks in a quest are a kick. Not Prowlers. MHGU_LOG_TRUST=1 logs each position of a drink ("[drink]"). Someone who only ever walks straight ahead while drinking isn't caught. (2) Changing the style in a hunt (Flex Style, style_swap_mid_hunt.nro): it writes the style byte of the hunter's own record (+0x13c4 -> +0x4d9) in its own game and loads that style's archives; nothing is sent, the host keeps the old style and gets the new one's moves. w<class>_m<style>.arc / com_m<style>.arc hold one file per command, named after the action it starts (plcmd_com_0x0001_166a), so the host knows which styles can start an action. Eight actions no code starts and every weapon's archives give to one style only are used: Aerial 166 169 (the hop), Adept 171-173 (its evade), Valor 276-278 (the sheathe stance); three of a style that isn't the hunter's in a quest are a kick. Alchemy has such actions too, but the code (0x4ce51c and others) starts some by itself; it is told by the barrel instead: taking it out is 0001:270 (then 272, the shake), in no style's archives, started only by using item 246, the Alchemy Barrel (the item switch at 0x4f8190). Guild and Striker have nothing of their own: a change to those two doesn't show. Checked in the game: a real Adept dodge through a monster's attack is 0001:171, then its run 0001:174; Hunter Arts are groups of their own, Absolute Evasion 4000:001, Absolute Readiness 4000:002 (arts 1 and 2; art ids at record +0x240, entry id x 4 of hunterArtsData_eng). A hunter whose class doesn't read its style from the record (vtable +0x168 other than 0x468818) isn't judged. The host has the mod too (user decision: then it's friends on the same mods): not counted when a plugin here hooks 0x4fafc4 (what the potion mod hooks), when the style menu's row map has a seventh row (u32 at 0x182c5b8 no longer 0x000e0013: Flex Style patches it as it loads, whether Flex is chosen or not), or when this game's own hunter has done it, whatever other mods the player runs; and not kicked when every mod and cheat code in that player's mod list (link version 5) is on here too (ldn.c only_our_mods).
+
 Autokick in the Create Hub window (2026-12-10, runtime/hle/hubak.c). AutokickCheaters is also the last row of the game's own Create Hub window, page 1, under Passcode (and of the Hub's Hub Settings, the same window): "Autokick Cheaters  On / Off", A turns it on or off and saves mhgurecomp.ini at once, so the settings menu shows the same value (config_store.c now locks its saved copy and one save at a time, since this saves from the game's thread). Nothing about the hub changes. The window's layout (eng\GUI\04_lobby\common\mtgP_set.gui in village/common_<lang>.arc, the same in all 7 languages) gets two more instances as rGUI's fixup (0xd7f988) is about to read it: copies of Passcode's label and a value, 36 units lower, each with params and a root sequence entry of its own (without one an instance is never placed nor drawn); the header's section offsets are moved, everything inside the sections being indices or section-relative. A layout without the expected instances (a mod's) is left alone, with a log line. While the row shows, the window is a row taller (Anm_window SclY + 1.8), the Create Hub button a row lower, and the window's own hidden tenth line (Pol_line09) is the line under Passcode; page 2 and the search windows, which share those instances, get them back. The cursor (a grid cursor, 10 cells: the rows and the button) has 11 during each of its updates (0x7530b8 from 0x7e2e74), so Up / Down, the wrap and the mouse go through the row the game's way; the mouse geometry for that call is now built in with 11 rows (menuptr.c). On the row the game's cell is Passcode's, with the highlight (0x77033c) and help line (0x85e5bc, CommonMsg 14 "%s") ours, and A is taken out of the pad's menu words in sFestaPad::update (0x5ddf1c) until let go, because the menu's controller reads it before the window's update. Tested (scratch-akmenu: run.sh / tohub.sh, testsave/save_0, also with the user's mods): keys, wrap, page 1 / 2 back and forth, toggling (ini written, the value shown), On at start, mouse hover and click, Hub Settings in a hosted hub, Create Hub after it. Not tested: the touch screen mode (+0x59 0: the row is shown but the game's touch buttons don't know it), the online search window (state 5), Korean and Chinese texts in game (Chinese falls back to English unless the game itself is in Chinese).
+
+Kick Player in a hunt (2026-12-30, runtime/hle/questkick.c, ldn.c ldn_kick). The game can only kick in the Hub (Hub Settings, Kick Players). The host of the hub now has a row "Kick Player" in the hunt's own Start Menu, page 2 under Options (that page had one row free; Abandon Quest stays the last), whoever posted the quest. It opens a list of the other hunters in this quest, each with their weapon's icon in their colour of the hunter list (<COL ...><ICON GreatSword></COL>, tags the game's texts have; colour from the hunter's vtable +0x1a0 and the table at *0x1a3f1c4; no icon for a Prowler or a mod's weapon type: the name is coloured), then the game's Yes / No window, No first. Yes ends as an autokick does: a notice, the link cut 1.5 s later, 5 minutes of refusals. The notice is a kind of its own (0xEB kind 3) and the refusal has a fourth word (1: by hand), so the player reads "kicked", not "autokicked for cheating"; a build that doesn't know them shows no notice, and "autokicked" at the refusal. The row is only there while this game hosts the hub and somebody else is in the quest with it (sNetwork +0xa90 = 3); it comes and goes with the menu open, the cursor staying on its item. The header of questkick.c has the menu's layout: 13 rows made room for a 14th in the constructor, the game's two last rows moved one down after each fill and their numbers put back while they run.
+
+Kick Player, who is who (ldn_kick_target): the station that says it has the slot (AK_MEMBER), as an autokick. If none does (an older build; any player in a crossplay hub), only when it is the one station without a slot AND that hunter the one player in the hub nobody claims: a hunter who has just left stays in the list for some seconds, and somebody else must not go in their place. Otherwise the player is greyed out, with a help line that says why: in a crossplay hub that is always so with two or more others. The station chosen is looked at again at Yes.
+
+Kick Player, tested in game (hidden games on one PC, scratch-kick): three hunters, the poster kicked by the hub's host: gone from the host's quest after 2 s, the list row after ~15 s, the other two killed both monsters and the quest was complete; the kicked game goes on alone in its copy of the quest, as after any lost connection, and joining again was refused ("again in 3 minutes"). No goes back to the list; Abandon Quest and End via Subquest are still themselves; a joiner's menu has no such row. The mouse alone (row, name, Yes) with the Definitive Edition 3.x mod on; a Ryujinx LDN hub: greyed out with two others, kicked with one; Spanish texts; weapon types by poking the host's copies. Not tested: a real Ryujinx player, a relayed internet join, kicking a player who is still loading in (late join), a real Prowler, an older build as the kicked one, Linux and Android at run time.
 
 Save mounts: RenameFile of a file created since the last commit (2026-11-30, services/fs.c journal_rename). A new file's content lives in <path>.mhgu-tmp until the commit, so RenameFile's plain rename() found no file: Frontier Style's mhgu-sdk.nro writes mhgu-sdk-<slot>.tmp, renames it to .json and commits, and logged `rename "savedata:/mhgu-sdk-0.tmp" rc=0x00000202` (its style choice never reached the .json, so it was lost at the next start). Now RenameFile on a save mount moves the source's content (the uncommitted one, else a copy of the file) to the destination's pending content and drops the source, both at the commit; FS_PATH_NOT_FOUND / FS_PATH_EXISTS as nn::fs. Directory renames and other mounts as before. Not yet seen working with the plugin: a save in which its data changed (only an unchanged save ran since).
 
@@ -1935,6 +2073,22 @@ quest 101 (uOtomo found with control `find ec159501`, vtable 0x19515ec; `peek` +
 way, HUD name and count following, 0 <-> 7 wraps (slot 8 empty in that save), 9 notches at once = 4 (MAX_WAITING). Hunter save (bow)
 retested the same way: the bar still turns. Not tested: a Prowler in multiplayer.
 
+Sound and a look at the bar (2026-12-29, #621): a notch without L was silent, because the HUD's bar widget (0x762f60; a
+Prowler's 0x83c0e8; state +0x4c: 0 closed, 1 opening, 2 open, 3 closing) plays the turn's sound (0x74f260(0, 7)) only
+while it is open. After a notch the widget alone is now told that the bar is open (0x4a3018, by the return address) until
+0.5 s after the last notch (PEEK_NS), so it opens as with L, and A / Y still act as with it closed. Its opening / closing sounds (6 / 2)
+are left out then; one turn sound per notch, also while it is still opening. L pressed meanwhile: the game's own bar again.
+Checked with `MHGU_ITEMBAR_LOG=1` and `wheel` in quest 101 at 30, 120 and 240 fps: single notches, bursts, L held, A during
+it (the item stays), the start menu open (nothing), and a Prowler without moves (class 0xf poked into both player records,
++0x4d4, in town, then `depart 101`). Muted runs: the sound was checked by its call, not by ear. Not checked: a second screen.
+
+The item's icon above the hunter (2026-12-30, #621): with L it floats there while the bar is open; a notch left it out. It is
+one of the balloons that also show "gather" and the like: 0x500424 picks one into +0x32b8 / +0x32b4 (7 = the item) and asks
+0x4a3018 itself (return address 0x500644), so that call is told the bar is open too, for the player who turned it. The rest
+only draws it (0x80ebc0), except 0x5011b8, which ends the ballista's camera after stepping off one, as with L. Checked in
+quest 101 at 30, 120 and 240 fps: +0x32b4 is 7 from the notch until 0.5 s after the last one, icon and count in the picture,
+none for "(No Item)" (as with L). A Prowler without moves gets the 7 as well, but has nothing to draw: not seen with moves.
+
 ## BC textures without GPU support (2026-10-31, branch feat/android-build)
 
 First step of the Android build (docs/research/android.md): Adreno and Mali drivers on Android have no
@@ -2323,6 +2477,43 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   "Press a button on it" with the second picked "1234:0001 n2", after Save the first one's stick and buttons do nothing
   and the second moves the hunter; after a restart the first is "not the one chosen" and the second is matched again.
   Not tested: real controllers (serial / path keys), two game windows at once, unplugging the chosen one.
+
+## Reload mods (PR 623, 2026-12-29)
+
+For mod makers: the Mods tab's "Reload mods" reads the running mods again without a restart (forge.c reload_plugins, on the
+game's thread after an update; mod_reload.c, mods.c mods_reload_patches, romfs.c romfs_reload). Refused in any network
+and with Hunter Search (ldn_offline, as Pause/Suspend) and while the game saves; asked again right before it runs.
+- Files: after the first reload the game's nn::fs opens of app:/ read the host files of a new tree. What is loaded stays
+  until its screen or area loads again. Only the mods the game started with; a mod turned on waits for a restart.
+- Code patches: put back and applied again, at the sites patched at the start only. Data patches need a restart.
+- Forge plugins: one whose file changed gets its hooks, patches, sockets and files undone and the new file loaded and
+  started. forge_onUnload (the port's own, optional; not 0: refused) runs first; without it a plugin holding memory needs
+  a restart. log.txt says "restart needed" and why.
+- A plugin that exports a function ending in _on_register, before or after the change, needs a restart (PR 624): library mods
+  (Purple-lib's purplelib_on_register, WishFinder's wishfinder_on_register) find it by name, call it once and may keep
+  pointers into the plugin. A new library's callback should be named <library>_on_register: under another name it is missed.
+- The lists of what a plugin made (reload_hooks, patch_notes, reload_sockets) never refuse the plugin anything: with one
+  full, that plugin needs a restart to change. As merged, the 257th forge_patch_create of a normal game did nothing.
+- The open menu's Cheats tab follows the cheats folder read again (cheats_version), by file and name.
+
+Checked in game: a plugin swapped four times with 300 to 400 patches and a hook, files added / changed / deleted, refused in a
+hub and with Hunter Search. Not checked: during a quest, changed exefs patches, Linux, Android.
+
+## Forge plugin limit: 256 (PR 613, 2026-12-29)
+
+At most 256 plugins (rt.h MAX_PLUGINS; was 126, and 510 as PR 613 was merged): what Eden loads. Ryujinx and the console
+stop at 64 loaded modules, so a bigger set of plugins does not fully load there. The ones past the limit are skipped, and
+log.txt names them.
+- MAX_MODULES is larger than the plugins need: a reloaded plugin keeps its older copy, and the new file loads into a free slot.
+- The kernel's region table (kernel.c MAX_REGIONS) has to be 2048: 256 plugins take about 800 regions in town and in a quest,
+  1308 once all of them were reloaded. A reload used to add a region every time; a slot used again no longer does.
+- Fixed with it: the plugins' malloc count kept the module's number in a byte, so from number 256 on (the 255th plugin) what
+  a plugin freed was taken off another one, and log.txt warned of 10 MB held by a plugin that held 4 KB.
+- The Forge menu's Loaded Plugins list named only the first 16 (the overlay's own array; the others loaded and ran). It now
+  holds MAX_PLUGINS, which moved to forge.h for it.
+
+Checked on Windows with 258 small test plugins: 256 loaded and 2 skipped, in town and in quest 101, all 256 reloaded eight
+times in a row in town. Not checked: that many real plugins with their hooks, Linux, Android.
 
 ## Forge menu scale: [Application] ForgeMenuScale (issue #607, 2026-12-26)
 
@@ -2742,8 +2933,31 @@ replaces the file, and so does one with none of the game's entries (an unrelated
 out entries on purpose now gets them back. So mods needn't ship the rest of the game's data; the load order doesn't
 matter for this. Checked with quest 101: 85 partial arcs (9 MB, in place of 237 MB) plus a second partial mod over one
 of them reached the hunt, the same 88 arcs read as without mods, a weapon texture changed on screen. Merged arcs are
-full size in cache/arcmerge, and old ones aren't removed. A start with the merges cached reads only the entry tables,
+full size in cache/arcmerge; old ones are removed (below). A start with the merges cached reads only the entry tables,
 unless a second mod changes the same arc (then all three files are read again, to report overlaps).
+
+Old merged archives (arcmerge.c arc_merge_begin / arc_merge_end, 2026-12-29): nothing removed them, and one cache held
+32036 (7.15 GB) of which 7972 were different. Now each start with mods notes the merges it used (cache/arcmerge/used.bin,
+those between two mods as well: the next merge's key is made from them) and removes, on a thread of its own, those that
+neither it nor the start before used. Only when no other game started from the folder uses them: each holds a shared lock
+on cache/arcmerge/lock until it ends (plat_use_begin), a start has it alone while it merges and removes, and a second one
+waits for that. The game's own files no longer count by their change stamp (File.added tells a mod's own archive, which
+does): hard-linking them for a test had given them all a new one, and every archive was merged again. Checked with the
+user's mods: 7929 stale merges removed in 0.5 s, none of the ones in use; two and three games in one folder; a mod's
+update with the same size and time, also one other mods merge onto. Linux: compiled, the lock tried, no game run.
+
+Merges on several threads, and the mods indicator on Android (2026-12-30): 0.25.0's new cache names merged every archive
+again at its first start, one at a time. A Poco X7 Pro with an HD mod (7600 archives in nativeNX/partial/) did 20 to 35 a
+second, so minutes, behind a black screen: Android started the renderer only at the game's nvnDeviceInitialize, after the
+mods, so nothing could show them (its log had no [vk] line at all). Now: romfs.c merge_ahead makes one mod's merges on 8
+threads (mods still one after another; at most 256 MB of archives held at once); services/fs.c starts the renderer before
+the mods on Android, on the thread that did it before; the count goes up as archives are merged (those of nativeNX/partial/
+all counted before the first); a merge made by 0.23.1 to 0.24.2 takes the new name instead of being made again
+(arc_merge_cached; not those between two mods). The custom driver's marker is away while mods are applied
+(vk_driver_mods): an app closed during a long merge isn't the driver's failure. Checked: the user's mods give the same
+merges as 0.25.0, byte for byte; emulator, 7627 archives: 28.8 s -> 4.6 s with the count on screen, 0.24's merges taken over in 1.7 s, the app killed or sent to the
+background while merging, a stand-in driver. Not measured on a phone. That log also says the cache was in use by another
+game (nothing old is removed then); why is unknown, and a lock that fails for another reason is logged now (linux.c).
 
 nativeNX/partial/ (romfs.c take_partial / keep_partial / apply_partial, 2026-12-05, uncommitted): a mod's
 romfs/nativeNX/partial/<folder>/<path under nativeNX> archives merge over nativeNX/<path>, after the mod's other files,
@@ -3125,3 +3339,27 @@ RX 9070 XT (Windows, 1280x720): quest 101 at ~34 real + 34 generated frames a se
 apart. The validation layer (with synchronization validation) reports the same messages with it off and on: a shader
 output without an attachment, one 1D image viewed as 2D, and PRESENT_AFTER_WRITE on the swapchain (all there before,
 not fixed here). Untested: other vendors and systems, window resizes, a large monster in a fight, multiplayer.
+
+## Recent players: recent-players.txt (2026-12-30)
+A hunter's friend code only showed while they were in the hub (and in the menu only as a name), so the code of someone
+who left, or whose game crashed yours, was gone. ldn.c recent_note_locked now appends a line (local time, code, name)
+to recent-players.txt in the save folder when a hunter's hello (F_AUX 0xE9) comes, at once and with the file closed
+again, so a crash right after doesn't lose it. One line a stay, another when the code or name in the hello changes, at
+most 4, so a game that says a new one each time can't push the others out. At 64 KB (some 1000 lines) the older half
+goes. Never in log.txt, which players post. Not in it: games with FriendRequests Off (they send no hello), crossplay
+players, games older than link version 4. The code is what the other game says: a modified one can say another's.
+
+## FSR 3.1: static on RADV fixed, faster filter, sharper textures (PR 629 + 630, 2026-12-30)
+Issue #529: AMD's Vulkan backend put FSR's own textures in protected (encrypted) memory on RADV with TMZ (Phoenix APUs), so
+they read back as noise. Protected types are now skipped (docs/FSR-PORT.md, "Static on RADV"). Confirmed by the PR's author
+on a Legion Go; it can't be reproduced on NVIDIA or on Windows. On an older build `RADV_DEBUG=notmz` avoids it.
+
+FFX now gets the GPU's wave sizes and so uses its Lanczos table on AMD: ~1 ms less a frame on a 9800X3D's graphics (Balanced
+to 1920x1080, `gpuprof`, run-to-run noise ~0.5 ms). `MHGU_FSR_LUT=0`: the old filter. The texture LOD bias has the - 1 of AMD's
+guide, NativeAA included (0 -> -1): `MHGU_FSR_LODBIAS=0` at NativeAA, -0.58 at Quality give the old look. Compared in town and
+quest 101: more detail on the ground and wood, the HUD the same, a little more frame-to-frame change standing still (median
+0.34-0.38 of 255, before 0.24-0.30). The validation layer reports the same as before on NVIDIA and AMD, frame generation on.
+Untested: shimmer while moving (measured), Intel, Android.
+
+`make test-fsr` (the backend's memory types, the upscaler's jobs) builds on Windows too: MinGW's header, and stand-ins for the
+functions the memory test never calls.

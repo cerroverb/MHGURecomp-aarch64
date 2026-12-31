@@ -72,13 +72,14 @@ static SDL_AtomicInt menu_chord = {1};
 static SDL_AtomicInt title_back_exit = {1};
 // [Mouse]
 static SDL_AtomicInt live_mouse, live_mouse_y, live_mouse_invert, live_mouse_smooth, live_mouse_capture;
-static SDL_AtomicInt live_menu_mouse = {1}, live_mouse_input = {1};
+static SDL_AtomicInt live_menu_mouse = {1}, live_mouse_input = {1}, live_hybrid_input;
 // [Keybinds]
 static SDL_AtomicInt live_binds[BINDS][BIND_KEYS];
 // [Multiplayer]
 static SDL_AtomicInt live_ldn_port;
 static SDL_AtomicInt live_sync_zako;
 static SDL_AtomicInt live_lagcomp;
+static SDL_AtomicInt live_late_join;
 static SDL_AtomicInt live_ldn_direct;
 static SDL_AtomicInt live_autokick;
 static SDL_AtomicInt live_friend_requests;
@@ -130,6 +131,7 @@ static void publish_live(const Config *c, bool all) {
     if (all || c->mouse_capture != saved.mouse_capture) SDL_SetAtomicInt(&live_mouse_capture, c->mouse_capture);
     if (all || c->menu_mouse != saved.menu_mouse) SDL_SetAtomicInt(&live_menu_mouse, c->menu_mouse);
     if (all || c->mouse_input != saved.mouse_input) SDL_SetAtomicInt(&live_mouse_input, c->mouse_input);
+    if (all || c->hybrid_input != saved.hybrid_input) SDL_SetAtomicInt(&live_hybrid_input, c->hybrid_input);
     if (all || c->draw_distance != saved.draw_distance) set_float(&live_draw, c->draw_distance);
     if (all || c->fxaa != saved.fxaa) SDL_SetAtomicInt(&live_fxaa, c->fxaa);
     if (all || c->msaa != saved.msaa) SDL_SetAtomicInt(&live_msaa, c->msaa);
@@ -205,6 +207,7 @@ static void publish_live(const Config *c, bool all) {
     if (all || c->ldn_port != saved.ldn_port) SDL_SetAtomicInt(&live_ldn_port, c->ldn_port);
     if (all || c->sync_small_monsters != saved.sync_small_monsters) SDL_SetAtomicInt(&live_sync_zako, c->sync_small_monsters);
     if (all || c->lag_compensation != saved.lag_compensation) SDL_SetAtomicInt(&live_lagcomp, c->lag_compensation);
+    if (all || c->late_join != saved.late_join) SDL_SetAtomicInt(&live_late_join, c->late_join);
     if (all || c->ldn_direct != saved.ldn_direct) SDL_SetAtomicInt(&live_ldn_direct, c->ldn_direct);
     if (all || c->ldn_autokick != saved.ldn_autokick) SDL_SetAtomicInt(&live_autokick, c->ldn_autokick);
     if (all || c->ldn_friend_requests != saved.ldn_friend_requests) SDL_SetAtomicInt(&live_friend_requests, c->ldn_friend_requests);
@@ -258,6 +261,7 @@ float config_live_mouse_smoothing(void) { return get_float(&live_mouse_smooth); 
 int config_live_mouse_capture(void) { return SDL_GetAtomicInt(&live_mouse_capture); }
 int config_live_menu_mouse(void) { return SDL_GetAtomicInt(&live_menu_mouse); }
 int config_live_mouse_input(void) { return SDL_GetAtomicInt(&live_mouse_input); }
+int config_live_hybrid_input(void) { return SDL_GetAtomicInt(&live_hybrid_input); }
 float config_live_draw_distance(void) { return get_float(&live_draw); }
 int config_live_fxaa(void) { return runtime_fsr ? 0 : SDL_GetAtomicInt(&live_fxaa); }
 int config_live_msaa(void) { return runtime_fsr ? 1 : SDL_GetAtomicInt(&live_msaa); }
@@ -317,6 +321,7 @@ int config_live_village_in_hub(void) { return SDL_GetAtomicInt(&live_village); }
 int config_live_quest_hold_send(void) { return SDL_GetAtomicInt(&live_hold_send); }
 int config_live_ldn_port(void) { return SDL_GetAtomicInt(&live_ldn_port); }
 int config_live_sync_small_monsters(void) { return SDL_GetAtomicInt(&live_sync_zako); }
+int config_live_late_join(void) { return SDL_GetAtomicInt(&live_late_join); }
 int config_live_lag_compensation(void) { return SDL_GetAtomicInt(&live_lagcomp); }
 int config_live_ldn_direct(void) { return SDL_GetAtomicInt(&live_ldn_direct); }
 int config_live_autokick(void) { return SDL_GetAtomicInt(&live_autokick); }

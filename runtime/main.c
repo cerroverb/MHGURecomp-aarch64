@@ -76,14 +76,17 @@ static void boot(const char *root) {
     loader_load(exefs);
     kernel_init();
     dispatch_init();
+    restable_init();  // (room for more loaded files: runtime/hle/restable.c. Before the mods' patches of the code)
     mods_patch_code();  // (the mods' patches of the game's code: runtime/mods.c)
     forge_init();  // (Forge plugins in the mods: runtime/forge.c)
     hpscale_init();  // (large monster HP by the number of hunters: runtime/hle/hpscale.c)
     { void equipcheck_init(void); equipcheck_init(); }  // (a red X for weapon types this game lacks: runtime/hle/equipcheck.c)
+    latejoin_init();  // (quests joined after their host departed: runtime/hle/latejoin.c)
     villagehub_init();  // (Village quests at the Hub / Pub counter: runtime/hle/villagehub.c)
     autojoin_init();  // (invited hubs joined by the game itself: runtime/hle/autojoin.c)
     rewardbox_init();  // (quest rewards: Send to the Item Box in one go: runtime/hle/rewardbox.c)
     hubak_init();  // (Autokick Cheaters as a row of the Create Hub window: runtime/hle/hubak.c)
+    questkick_init();  // (Kick Player in a hunt's Start Menu, for the hub's host: runtime/hle/questkick.c)
     urgentcredit_init();  // (Urgent quests count for all who clear them: runtime/hle/urgentcredit.c)
     mashrate_init();  // (mashing out of a stun at high frame rates: runtime/hle/mashrate.c)
     hatestep_init();  // (monsters' attention scores and noticing meters at high frame rates: runtime/hle/hatestep.c)
@@ -95,6 +98,7 @@ static void boot(const char *root) {
     inflate_init();  // (zlib's inflate_fast as host code, for loading: runtime/hle/inflate.c)
     walkcycle_init();  // ([Graphics] FixWalkCycle: the village walk's root motion evened out: runtime/hle/walkcycle.c)
     fastload_init();  // (shorter transitions when not in a network session: runtime/hle/fastload.c)
+    charlight_init();  // (hunters no longer dark after an area change, #569: runtime/hle/charlight.c)
     partmodel_init();  // (files that fail to load tried again, a hunter's missing armour loaded again: runtime/hle/partmodel.c)
     limiter_init();  // (the frame limiter sleeps instead of turning on the clock, MHGU_SLEEP_LIMITER: runtime/hle/limiter.c)
     movelog_init();  // (debug, MHGU_LOG_MOVES: runtime/hle/movelog.c)

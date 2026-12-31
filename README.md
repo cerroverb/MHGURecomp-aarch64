@@ -48,6 +48,7 @@ graphics API are reimplemented on Windows, Linux and Android, with Vulkan for re
 | **Multiplayer** | Online play through the "Local Wireless" feature. Comes preloaded with an online server, but you can also host your own or directly connect to friends by forwarding port 39500. |
 | **Multiplayer options** | Small monsters are synced between players, monster HP optionally scaled by player count, Village quests playable in Multiplayer Hubs, Urgent and Deviant Quest credit for everyone |
 | **Quality of life** | Fast-forward unskippable cutscenes with A, an in-game PC settings menu (F1 or `Plus`+`Minus`), Discord Rich Presence |
+| **Late join** | Experimental: quests in a hub can be joined after they have departed, if every hunter in them has the option on (emulator players in a crossplay hub: the [Late Join plugin](https://github.com/Huss3A/MHGU-LateJoin)). The Quest Board shows which can. |
 | **Lag compensation** | Networking fixes and improved netcode, similar to newer-gen Monster Hunter games. |
 | **Custom drivers (Android)** | The settings' Android tab runs the game on a Vulkan driver you supply (a Mesa Turnip build, say): `drivers/` folder, `.zip` import, system driver when none is chosen. Details: [docs/CUSTOM-DRIVERS.md](docs/CUSTOM-DRIVERS.md) |
 | **Mods** | Almost all mods that work on emulators also work here. Natively supports Forge plugins ([Mods](#mods)), too! |
@@ -57,7 +58,7 @@ graphics API are reimplemented on Windows, Linux and Android, with Vulkan for re
 
 ## Requirements
 
-- OS: Windows 10/11 64-bit, or Linux 64-bit with glibc 2.39 or newer. The following Linux distros are known to work (Vulkan support required):
+- OS: Windows 7 or higher 64-bit, or Linux 64-bit with glibc 2.39 or newer. The following Linux distros are known to work (Vulkan support required):
     - Ubuntu 24.04
     - Linux Mint 22
     - Debian 13
@@ -217,10 +218,12 @@ The settings menu has an **Android** tab (the last one) for what the device's fi
   around the mod), or the patch files (`.pchtxt`, `.ips`) aren't in an `exefs` folder, it says so and offers to fix it
   while importing (the files are only moved, never changed). A zip with none of those folders is flagged as not
   looking like a mod, and you can still import it. Close and reopen the app to load the mod.
-- **Vulkan driver:** runs the game on this device's own Vulkan driver (the default) or on one you supply, such as a
-  Mesa Turnip build for Adreno GPUs. **Import driver (.zip)** unpacks a driver zip into `drivers/<name>/` in the app's
-  folder; pick it from the list and the app restarts on it. A driver that can't be opened is logged and the game starts
-  on the system driver. Details: [docs/CUSTOM-DRIVERS.md](docs/CUSTOM-DRIVERS.md).
+- **Vulkan driver:** the default is your device's own driver. For a compatible driver from a trusted source, such as a
+  Mesa Turnip build for an Adreno GPU, choose **Import driver (.zip)...** and select the zip without unpacking it.
+  If you saved it with [Driver Driver](https://github.com/chosen-man/driver-driver/blob/main/docs/start/en.md), look in the creator's folder.
+  The app unpacks it into its own `drivers/<name>/` folder and selects it. Tap **OK**, then reopen the app.
+  Choosing a driver already in the list restarts the app for you. If the driver can't be opened, the game logs the
+  error and uses the system driver. See [docs/CUSTOM-DRIVERS.md](docs/CUSTOM-DRIVERS.md).
 
 The FPS counter has a **Battery indicator** next to it (Graphics & Audio): off, in the FPS counter's box, or in a box of
 its own.
@@ -378,6 +381,7 @@ These need a hub server that knows them (the default one does). In the F1 menu, 
 - **Friend requests** (On by default): a request you reject stays rejected until you restart the game, unless you add that player yourself. Turn it off to get no requests at all; your friend code is then not shared in hubs either, and you can still add others by code.
 - **Remove friends**: a friend you remove is kept in a removed list (in `friends.txt`), so their requests don't come back until you add them again yourself, and their game drops you from its list too (with an up-to-date hub server).
 - **Discord**: with Rich Presence on, friends on Discord can use "Join" on your profile while you're in a hub with room left.
+- **Recent players**: `recent-players.txt` in the save folder lists the hunters you met in hubs: the time, their friend code and their name, newest last. It's there to find someone again after they left (or after a crash). Players on an emulator, and those with **Friend requests** off, aren't in it. Don't post the file publicly: it has other people's friend codes.
 - Your friend code and friends list are kept in the save folder (`friends-id.bin`, `friends.txt`), not in `mhgurecomp.ini`, so sharing your settings never shares them. Keep `friends-id.bin` when you move your saves to keep your friend code.
 
 ### Crossplay with emulators (experimental)

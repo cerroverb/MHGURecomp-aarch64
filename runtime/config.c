@@ -149,6 +149,7 @@
     .ldn_room_serve_port = 24872,                                                                   \
     .sync_small_monsters = 1,                                                                       \
     .lag_compensation = 1,                                                                          \
+    .late_join = 1,                                                                                 \
     .share_urgent = 1,                                                                              \
     .share_deviant = 1,                                                                             \
     /* [Monster HP, Village Quests] */                                                              \
@@ -195,6 +196,13 @@ uint32_t g_ui_size[2] = {1280, 720};
 float g_ui_anchor_aspect = 16.0f / 9.0f;
 uint32_t g_fsr_output[2];
 float g_fsr_lod_bias;
+
+// AMD's FSR 3.1 guide: one mip sharper than the render ratio, for the detail its jittered frames can add up.
+// SGSR 2 keeps the plain ratio.
+static float fsr_lod_bias(int render_w) {
+    float ratio = log2f((float)render_w / (float)g_fsr_output[0]);
+    return g_config.upscaler_method == UPSCALER_SGSR2 ? ratio : ratio - 1.0f;
+}
 
 static const char DEFAULT_INI[] =
     "; MHGU Recomp settings. Delete this file to reset to default settings, the file is regenerated.\n"
@@ -547,6 +555,12 @@ static const char DEFAULT_INI[] =
     "; Default: On\n"
     "MouseInput = On\n"
     "\n"
+    "; For playing with the mouse and a controller at the same time: the pointer always shows in menus that take the\n"
+    "; mouse, and the controller's sticks and buttons don't hide it. Mouse clicks don't switch the button prompts to\n"
+    "; the keyboard's while a controller is connected\n"
+    "; Default: Off\n"
+    "HybridInput = Off\n"
+    "\n"
     "[Keybinds]\n"
     "; The keys or mouse buttons for each Switch button, for moving (the left stick) and for turning the item bar\n"
     "; (ItemLeft / ItemRight: one item per press, in a hunt, without holding L).\n"
@@ -639,6 +653,13 @@ static const char DEFAULT_INI[] =
     "; otherwise. Emulator players in a crossplay hub need the Lag Compensation Forge plugin for it.\n"
     "; Default: On\n"
     "LagCompensation = On\n"
+    "\n"
+    "; Experimental. A quest of the hub can still be joined after its host has departed: it stays on the Quest Board until\n"
+    "; the hunt is over, and the newcomer goes to the gate as usual. Every hunter in that quest needs this On (and a\n"
+    "; version of the port that has it): otherwise the quest closes when it departs, as in the original game.\n"
+    "; Emulator players in a crossplay hub need the Late Join Forge plugin for it.\n"
+    "; Default: On\n"
+    "LateJoin = On\n"
     "\n"
     "; Clearing an Urgent quest posted by someone else also counts for you, if you have unlocked it yourself. The\n"
     "; original game only counts it for the hunter who posted it. This only changes your own save, the others in the\n"
@@ -1078,6 +1099,7 @@ const ConfigSetting g_settings[] = {
     {"Mouse", "MouseCapture", SET_CHOICE, F(mouse_capture), 0, 0, 0, "Click,Hunt", NULL, false, ERR_MISC},
     ON_OFF("Mouse", "MenuMouse", menu_mouse, false),
     ON_OFF("Mouse", "MouseInput", mouse_input, false),
+    ON_OFF("Mouse", "HybridInput", hybrid_input, false),
     KEYS("MoveUp", BIND_MOVE_UP), KEYS("MoveDown", BIND_MOVE_DOWN), KEYS("MoveLeft", BIND_MOVE_LEFT),
     KEYS("MoveRight", BIND_MOVE_RIGHT), KEYS("Walk", BIND_WALK), KEYS("A", BIND_A), KEYS("B", BIND_B), KEYS("X", BIND_X),
     KEYS("Y", BIND_Y), KEYS("L", BIND_L), KEYS("R", BIND_R), KEYS("ZL", BIND_ZL), KEYS("ZR", BIND_ZR),
@@ -1107,6 +1129,7 @@ const ConfigSetting g_settings[] = {
      "Online,DoNotDisturb|DND|Busy,Offline|AppearOffline|Invisible", NULL, false, ERR_MISC},
     ON_OFF("Multiplayer", "SyncSmallMonsters", sync_small_monsters, false),
     ON_OFF("Multiplayer", "LagCompensation", lag_compensation, false),
+    ON_OFF("Multiplayer", "LateJoin", late_join, false),
     ON_OFF("Multiplayer", "ShareUrgentCredit", share_urgent, false),
     ON_OFF("Multiplayer", "ShareDeviantCredit", share_deviant, false),
     {"Monster HP", "1Player|1Players", SET_FACTOR, F(hp.scale[0]), 0, HP_SCALE_MIN, HP_SCALE_MAX, NULL, NULL, false, ERR_HP},
@@ -1712,9 +1735,7 @@ void config_load(void) {
         if (g_config.msaa > 1) LOG("[config] FSR is on: MSAA off (FSR does the anti-aliasing)\n");
         if (g_config.fxaa) LOG("[config] FSR is on: FXAA off (FSR does the anti-aliasing)\n");
         g_config.msaa = 1, g_config.fxaa = 0;
-        // textures are sampled for the output size (AMD's recommendation: log2(render / output)); MHGU_FSR_LODBIAS
-        // overrides (A/B)
-        g_fsr_lod_bias = log2f((float)w / (float)g_fsr_output[0]);
+        g_fsr_lod_bias = fsr_lod_bias(w);  // (MHGU_FSR_LODBIAS overrides it, A/B)
         if ((e = getenv("MHGU_FSR_LODBIAS"))) g_fsr_lod_bias = strtof(e, NULL);
         LOG("[config] %s %s (x%.1f): the 3D picture at %dx%d, upscaled to %ux%u, sharpness %.2f, texture LOD bias "
             "%.2f\n", g_config.upscaler_method == UPSCALER_SGSR2 ? "SGSR 2" : "FSR 3.1", names[g_config.fsr_quality], r, w, h,
@@ -1739,7 +1760,7 @@ void config_load(void) {
             fit_aspect((int)(w * s), (int)(h * s), aspect, &w, &h);
             while ((uint64_t)w * (uint64_t)h > max_px) fit_aspect(w - 8, h - 8, aspect, &w, &h);
             LOG("[config] 3D resolution %dx%d is more than the game's memory holds: using %dx%d\n", ow, oh, w, h);
-            if (g_config.fsr && !getenv("MHGU_FSR_LODBIAS")) g_fsr_lod_bias = log2f((float)w / (float)g_fsr_output[0]);
+            if (g_config.fsr && !getenv("MHGU_FSR_LODBIAS")) g_fsr_lod_bias = fsr_lod_bias(w);
         }
     } else if (w > 16384 || h > 16384) {  // (the largest image GPUs make)
         int ow = w, oh = h;

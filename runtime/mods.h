@@ -25,6 +25,8 @@ int mods_romfs_layers(const char **out, int max);  // host folders to layer over
 const char *mods_layer_mod(int i);  // the mod (its folder's name) of the i-th of those
 int mods_loaded(const char **out, int max);  // the mods running (folder names, load order): how many, up to max given
 void mods_patch_module(struct Module *m, const uint8_t build_id[32]);  // exefs patches for a loaded module
+bool mods_reload_files(void);  // development: fresh app:/ opens; loaded assets need their screen/area reopened
+int mods_reload_patches(void);  // -1: another owner or live data requires a restart
 void mods_patch_code(void);  // then the patches of main's and sdk's code: once the dispatch tables are set up
 // pc is where a mod's patch jumps to no code (logged by mods_patch_code): a line naming the mod in buf
 bool mods_jump_note(uint32_t pc, char *buf, size_t n);
@@ -36,8 +38,11 @@ void forge_init(void);  // Forge plugins from the mods' RomFS (runtime/forge.c):
 uint32_t forge_alloc_import(const char *name);
 void hpscale_init(void);  // large monster HP by the number of hunters (runtime/hle/hpscale.c)
 bool hpscale_village_from_hub(uint32_t quest);  // a Village quest started from the Hub or the Pub (hpscale.c)
+void latejoin_init(void);  // joining a quest after its host departed (runtime/hle/latejoin.c)
 void villagehub_init(void);  // Village quests at the Hub / Pub counter (runtime/hle/villagehub.c)
+int game_text_language(void);  // the settings menu's language for texts drawn by the game, where its font has the letters (hubak.c)
 void hubak_init(void);  // [Multiplayer] AutokickCheaters as a row of the game's Create Hub window (runtime/hle/hubak.c)
+void questkick_init(void);  // Kick Player as a row of a hunt's Start Menu, for the hub's host (runtime/hle/questkick.c)
 void rewardbox_init(void);  // the quest rewards screen: sending the rewards to the item box faster (runtime/hle/rewardbox.c)
 struct Cpu;
 void villagehub_tick(struct Cpu *c);  // game thread, each frame: drops the Village text bundle on leaving the Hub / Pub
@@ -52,6 +57,8 @@ void pushstep_init(void);  // body pushes between hunters and monsters on the 30
 void inflate_init(void);  // zlib's inflate_fast as host code: archives decompress faster (runtime/hle/inflate.c)
 void walkcycle_init(void);  // [Graphics] FixWalkCycle: the village walk's lurch evened out as it loads (runtime/hle/walkcycle.c)
 void fastload_init(void);  // shorter transitions when not in a network session (runtime/hle/fastload.c)
+void charlight_init(void);  // the hunter's lights linked to the area again when that failed (runtime/hle/charlight.c)
+void restable_init(void);  // room for more loaded files than the game has (runtime/hle/restable.c)
 void partmodel_init(void);  // files that fail to load tried again, a hunter's missing armour loaded again (runtime/hle/partmodel.c)
 void limiter_init(void);  // the engine's frame limiter sleeps instead of reading the clock in a loop (runtime/hle/limiter.c)
 void movelog_init(void);  // (debug) MHGU_LOG_MOVES: the player's command table changes (runtime/hle/movelog.c)

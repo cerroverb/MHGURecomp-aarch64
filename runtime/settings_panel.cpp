@@ -39,6 +39,7 @@
 extern "C" const char *plat_utf8_path(const char *path, char *buf, size_t size);  // (runtime/platform.h)
 
 namespace {
+struct { const char *(*blocked)(void); bool (*request)(void); int (*status)(int *, int *, int *); } reload_api;
 enum class View { Main, Keyboard, CloseChanges, Exit, Restart, Reset, Move, Conflicts, KeyCapture, Keybinds, Actions, Changelog, OfflineFriends, PadPick, KeepScreens };
 enum class Command { None, Save };
 struct Row {
@@ -218,13 +219,35 @@ bool mods_dirty() { return !same_mods(mods.draft, mods.saved); }
 // The Cheats tab: each cheat on or off (cheats.h), applied while the game runs when the settings are saved
 struct Cheats {
     std::vector<char> draft, saved;
+    std::vector<std::string> ids;  // file and name: what an index means after the list was read again
+    unsigned version = 0;
 } cheat_tab;
 bool cheats_dirty() { return cheat_tab.draft != cheat_tab.saved; }
+std::string cheat_id(int i) { return std::string(cheats_file(i)) + '\t' + cheats_name(i); }
 void load_cheats() {
     cheat_tab.draft.assign(cheats_count(), 0);
     for (int i = 0; i < cheats_count(); ++i)
         cheat_tab.draft[i] = cheats_on(i);
     cheat_tab.saved = cheat_tab.draft;
+    cheat_tab.ids.clear();
+    for (int i = 0; i < cheats_count(); ++i)
+        cheat_tab.ids.push_back(cheat_id(i));
+    cheat_tab.version = cheats_version();
+}
+// The list was read again with the menu open (Reload mods): the tab follows, with its unsaved changes
+void follow_cheats() {
+    if (cheat_tab.version == cheats_version())
+        return;
+    Cheats old = cheat_tab;
+    load_cheats();
+    for (size_t i = 0; i < cheat_tab.ids.size(); ++i)
+        for (size_t j = 0; j < old.ids.size(); ++j)
+            if (old.ids[j] == cheat_tab.ids[i]) {
+                if (old.draft[j] != old.saved[j])
+                    cheat_tab.draft[i] = old.draft[j];
+                old.ids[j].clear();  // (two of one name: in order, as cheats_rescan pairs them)
+                break;
+            }
 }
 bool mods_restart() { return !same_mods(mods.saved, mods.boot); }
 void load_mods() {
@@ -419,6 +442,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(ldn_port);
     SAME(sync_small_monsters);
     SAME(lag_compensation);
+    SAME(late_join);
     SAME(ldn_direct);
     SAME(ldn_autokick);
     SAME(ldn_friend_requests);
@@ -444,6 +468,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(mouse_capture);
     SAME(menu_mouse);
     SAME(mouse_input);
+    SAME(hybrid_input);
     SAME(aspect_ratio);
     SAME(fov);
     SAME(ui_anchor);
@@ -1495,6 +1520,8 @@ const char *action_note(int id) {
         return "With Crouch bound, or Dodge and Interact on one input, Dodge works only while moving when the weapon is away (the roll); weapon B-actions with the weapon out are as before.";
     case ACT_INTERACT:
         return "May share an input with Dodge: standing still it only interacts, moving it rolls. Never share it with Crouch.";
+    case ACT_SHEATHE_RUN:
+        return "With the weapon out it puts it away, with the weapon away it runs, as in the later games. In Valor Style the sheathe's stance is held for as long as the button is: let go to put the weapon away. If it takes the button of the weapon action (guard, charge, aim), give that one another.";
     case ACT_ITEMBAR_RIGHT:
     case ACT_ITEMBAR_LEFT:
         return "While L is held and the item bar is open, A (next) and Y (previous) scroll the bar and do nothing else: only these two count then, whatever the other actions are bound to.";
@@ -2292,6 +2319,7 @@ void reset_section() {
         c.mouse_capture = f.mouse_capture;
         c.menu_mouse = f.menu_mouse;
         c.mouse_input = f.mouse_input;
+        c.hybrid_input = f.hybrid_input;
         SDL_strlcpy(c.chat_key, f.chat_key, sizeof c.chat_key);
         SDL_strlcpy(c.pause_key, f.pause_key, sizeof c.pause_key);
         SDL_strlcpy(c.forge_key, f.forge_key, sizeof c.forge_key);
@@ -2325,6 +2353,7 @@ void reset_section() {
     case MISC_PAGE:
         c.sync_small_monsters = f.sync_small_monsters;
         c.lag_compensation = f.lag_compensation;
+        c.late_join = f.late_join;
         c.village_in_hub = f.village_in_hub;
         c.quest_hold_send = f.quest_hold_send;
         c.share_urgent = f.share_urgent;
@@ -2463,6 +2492,7 @@ void add_cheat() {
                  for (int i = before; i < cheats_count(); ++i) {  // (on, and running from the next frame)
                      cheat_tab.draft.push_back(1);
                      cheat_tab.saved.push_back(1);
+                     cheat_tab.ids.push_back(cheat_id(i));
                  }
                  return true;
              });
@@ -2586,6 +2616,24 @@ void mods_rows(std::vector<Row> &r) {
             }
         mods.scan.reset();
     });
+    if (reload_api.status) {
+        int reloaded = 0, failed = 0, restart_only = 0;
+        int reload = reload_api.status(&reloaded, &failed, &restart_only);
+        const char *blocked = reload_api.blocked();
+        action(r, "mods.reload", tr("Reload mods"), []() {
+            s.error.clear();
+            if (reload_api.request())
+                return;
+            const char *why = reload_api.blocked();
+            s.error = tr(why ? why : "Could not start the reload. Try again.");
+        }, !blocked && reload != FORGE_RELOAD_PENDING);
+        r.back().help = blocked ? tr(blocked) : tr("For mod makers: reads the running mods' files, code patches and Forge plugins again without a restart. A changed file shows once its screen or area loads again. Some patches and plugins still need a restart (log.txt says which and why). If the game is paused, resume it.");
+        if (reload == FORGE_RELOAD_PENDING)
+            action(r, "mods.reload.status", tr("Reloading mods..."), []() {}, false);
+        else if (reload == FORGE_RELOAD_COMPLETE)
+            action(r, "mods.reload.status", fmt("%d reloaded, %d failed, %d need a restart", reloaded, failed, restart_only),
+                   []() {}, false);
+    }
     // Forge's menu (its plugins' settings) opens with a key ([Controls] ForgeMenuKey): with a controller alone (an
     // Android TV box) this row is the way in. It opens over this menu, which waits under it; closing it comes back here (runtime/overlay.cpp).
     const char *names[1];
@@ -2945,6 +2993,7 @@ std::vector<Row> main_rows() {
                    [](int v) { c.mouse_capture = v; }, ini("MouseCapture"));
         add_bool(r, "mouse.menus", "Mouse in menus", &c.menu_mouse, ini("MenuMouse"));
         add_bool(r, "mouse.input", "Mouse input", &c.mouse_input, ini("MouseInput"));
+        add_bool(r, "mouse.hybrid", "Allow mouse when using controller", &c.hybrid_input, ini("HybridInput"));
         action(r, "keybinds", tr("Keybinds"), []() { push(View::Keybinds, "bind.0"); });
         r.back().help = tr("The keys and mouse buttons for the Switch controller's buttons, for moving and for the item bar, and the chat key.");
         action(r, "actions", tr("Game actions"), []() { push(View::Actions, "act.enable"); });
@@ -3016,6 +3065,7 @@ std::vector<Row> main_rows() {
         header(r, "hub.header", tr("Hub"));
         add_bool(r, "sync", "Sync small monsters", &c.sync_small_monsters, ini("SyncSmallMonsters"));
         add_bool(r, "lagcomp", "Lag compensation (experimental)", &c.lag_compensation, ini("LagCompensation"));
+        add_bool(r, "latejoin", "Join departed quests (experimental)", &c.late_join, ini("LateJoin"));
         add_bool(r, "village", "Village quests in Hub", &c.village_in_hub, ini("VillageQuestsInHub"));
         add_bool(r, "urgent", "Urgent quests count for all", &c.share_urgent, ini("ShareUrgentCredit"));
         add_bool(r, "deviant", "Deviant quests count for all", &c.share_deviant, ini("ShareDeviantCredit"));
@@ -3985,6 +4035,7 @@ void settings_panel(bool *open) {
         cheats_rescan();  // (files added, edited or removed since the last time count from now)
         load_cheats();
     }
+    follow_cheats();
     if (request_exit.exchange(false) && s.view != View::Exit)
         push(View::Exit, "dialog.cancel");
     Config before = s.draft;
@@ -4398,4 +4449,8 @@ void settings_panel(bool *open) {
     capture_controller = *open && s.view == View::PadPick;
     if (!*open)
         s.editing = false;
+}
+
+void settings_panel_mod_reload(const char *(*blocked)(void), bool (*request)(void), int (*status)(int *, int *, int *)) {
+    reload_api = {blocked, request, status};
 }

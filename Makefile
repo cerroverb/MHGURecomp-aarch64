@@ -206,12 +206,12 @@ endif
 
 # GAMELIB_ID: what the game code library is compiled against. A library with another id is refused at startup.
 GAMELIB_SRCS := tools/gen.py tools/lifter.py tools/neon.py tools/nso.py tools/gamelib_entry.c \
-                runtime/hle/hle_symbols.txt runtime/cpu.h runtime/vfp.h runtime/neon_rt.h runtime/gamelib.h
+                runtime/hle/hle_symbols.txt runtime/hle/restable.inc runtime/cpu.h runtime/vfp.h runtime/neon_rt.h runtime/gamelib.h
 GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS)') | sha256sum | cut -c1-16)
 # GEN_ID: what decides the code in generated/. make gen records it there and make dist refuses a release without a match:
 # neither make nor the game notices stale game code, GAMELIB_ID hashes the sources above and not what they generated.
 # (Line endings ignored: Windows and WSL builds share one generated/.)
-GEN_SRCS := tools/gen.py tools/lifter.py tools/neon.py tools/nso.py runtime/hle/hle_symbols.txt
+GEN_SRCS := tools/gen.py tools/lifter.py tools/neon.py tools/nso.py runtime/hle/hle_symbols.txt runtime/hle/restable.inc
 GEN_ID    = $(shell cat $(GEN_SRCS) | tr -d '\r' | sha256sum | cut -c1-16)
 ifneq ($(filter dist,$(MAKECMDGOALS)),)
 ifneq ($(shell cat $(GEN)/gen.id 2>/dev/null),$(GEN_ID))
@@ -346,6 +346,21 @@ test-sgsr2:
 	@mkdir -p $(O)/settings-test
 	$(CC) -std=c11 -O2 -Iruntime tests/test_sgsr2.c -lm -o $(O)/settings-test/test-sgsr2$(if $(filter windows,$(PLATFORM)),.exe)
 	$(O)/settings-test/test-sgsr2$(if $(filter windows,$(PLATFORM)),.exe)
+
+# Host-only tests of the vendored FSR 3.1 sources (no GPU, no game dump): the Vulkan backend's memory types
+# and the upscaler's job schedule.
+FSR_TEST := $(CXX) -std=c++17 -O1 -w -include $(FSR)/src/$(if $(filter windows,$(PLATFORM)),ffx_mingw_portability.hpp,ffx_1_1_4_portability.hpp) \
+            -DFFX_FSR3UPSCALER=1 $(LIB_INC) \
+            $(addprefix -I$(FFX)/,include src/shared src/components src/backends/shared src/backends/shared/blob_accessors)
+.PHONY: test-fsr
+test-fsr:
+	@mkdir -p $(O)/fsr-test
+	$(FSR_TEST) -ffunction-sections -fdata-sections tests/test_fsr_memory.cpp $(FFX)/src/backends/vk/ffx_vk.cpp \
+	  $(addprefix $(FFX)/src/shared/,ffx_message.cpp ffx_assert.cpp) -Wl,--gc-sections -o $(O)/fsr-test/memory$(if $(filter windows,$(PLATFORM)),.exe)
+	$(O)/fsr-test/memory$(if $(filter windows,$(PLATFORM)),.exe)
+	$(FSR_TEST) tests/test_fsr_schedule.cpp $(addprefix $(FFX)/src/shared/,ffx_message.cpp ffx_object_management.cpp ffx_assert.cpp) \
+	  -o $(O)/fsr-test/schedule$(if $(filter windows,$(PLATFORM)),.exe)
+	$(O)/fsr-test/schedule$(if $(filter windows,$(PLATFORM)),.exe)
 
 # Host-only test of game-action rebinding (runtime/actions.c): ini, sampling, and the golden property of the defaults.
 .PHONY: test-actions
