@@ -140,11 +140,8 @@ jobs:
 
       - name: Game code
         run: |
-          A=$RUNNER_TEMP/assets
           rm -rf generated
-          (cd tools && ../tools/venv/bin/python gen.py sdk "$A/exefs/sdk" 0x02400000 ../generated/sdk --hle ../runtime/hle/hle_symbols.txt &&
-           ../tools/venv/bin/python gen.py main "$A/exefs/main" 0x00200000 ../generated/main)
-          cat tools/gen.py tools/lifter.py tools/neon.py tools/nso.py runtime/hle/hle_symbols.txt | tr -d '\r' | sha256sum | cut -c1-16 > generated/gen.id
+          make gen GAME="$RUNNER_TEMP/assets"
 
       - name: Build
         id: build
